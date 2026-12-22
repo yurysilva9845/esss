@@ -1,0 +1,6 @@
+{
+  "name": "VoxAI Studio",
+  "description": "Estúdio de geração de voz natural com IA integrado exclusivamente à API oficial da Fish Audio utilizando o modelo gratuito S3 Pro Free.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
