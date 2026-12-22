@@ -67,7 +67,10 @@ export function ApiPlayground() {
   const [search, setSearch] = useState('');
   const [language, setLanguage] = useState('pt');
   const [gender, setGender] = useState('');
+  const [age, setAge] = useState('');
+  const [style, setStyle] = useState('');
   const [tags, setTags] = useState('');
+  const [hasSample, setHasSample] = useState(false);
   const [sortBy, setSortBy] = useState('task_count');
   const [page, setPage] = useState('1');
   const [pageSize, setPageSize] = useState('5');
@@ -97,7 +100,10 @@ export function ApiPlayground() {
       if (search.trim()) qs.set('search', search.trim());
       if (language.trim()) qs.set('language', language.trim());
       if (gender.trim()) qs.set('gender', gender.trim());
+      if (age.trim()) qs.set('age', age.trim());
+      if (style.trim()) qs.set('style', style.trim());
       if (tags.trim()) qs.set('tags', tags.trim());
+      if (hasSample) qs.set('has_sample', 'true');
       if (sortBy.trim()) qs.set('sort_by', sortBy.trim());
       if (page.trim()) qs.set('page', page.trim());
       if (pageSize.trim()) qs.set('page_size', pageSize.trim());
@@ -277,17 +283,40 @@ export function ApiPlayground() {
               />
             </div>
             <div className="space-y-1">
-              <label className="text-xs text-[#8B97AE]">gender</label>
+              <label className="text-xs text-[#8B97AE]">gender (sexo)</label>
               <select
                 value={gender}
                 onChange={(e) => setGender(e.target.value)}
                 className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs text-[#F4F6FA] focus:outline-none focus:border-[#4F7CFF]"
               >
                 <option value="">(nenhum)</option>
-                <option value="female">female</option>
-                <option value="male">male</option>
-                <option value="neutral">neutral</option>
+                <option value="female">female (feminino)</option>
+                <option value="male">male (masculino)</option>
+                <option value="neutral">neutral (neutro)</option>
               </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs text-[#8B97AE]">age (faixa etária)</label>
+              <select
+                value={age}
+                onChange={(e) => setAge(e.target.value)}
+                className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs text-[#F4F6FA] focus:outline-none focus:border-[#4F7CFF]"
+              >
+                <option value="">(nenhuma)</option>
+                <option value="young">young (jovem)</option>
+                <option value="middle-aged">middle-aged (adulto)</option>
+                <option value="old">old (maduro)</option>
+              </select>
+            </div>
+            <div className="space-y-1">
+              <label className="text-xs text-[#8B97AE]">style (estilo)</label>
+              <input
+                type="text"
+                value={style}
+                onChange={(e) => setStyle(e.target.value)}
+                placeholder="Ex.: narration, calm, gaming"
+                className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs font-mono text-[#F4F6FA] focus:outline-none focus:border-[#4F7CFF]"
+              />
             </div>
             <div className="space-y-1">
               <label className="text-xs text-[#8B97AE]">tags</label>
@@ -335,6 +364,15 @@ export function ApiPlayground() {
                 />
               </div>
             </div>
+            <label className="flex items-center gap-2 text-xs text-[#CBD5E8] pt-1">
+              <input
+                type="checkbox"
+                checked={hasSample}
+                onChange={(e) => setHasSample(e.target.checked)}
+                className="h-3.5 w-3.5 accent-[#4F7CFF]"
+              />
+              <span>has_sample=true (apenas com amostra)</span>
+            </label>
           </div>
         )}
 

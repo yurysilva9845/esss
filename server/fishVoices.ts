@@ -1,6 +1,7 @@
 import type {
   LanguageOption,
   LanguagesResponse,
+  VoiceAgeOption,
   VoiceItem,
   VoiceSample,
   VoiceSortOption,
@@ -165,6 +166,24 @@ function inferGender(tags: string[], description: string): 'female' | 'male' | '
   return null;
 }
 
+function inferAge(tags: string[], description: string): VoiceAgeOption | null {
+  const loweredTags = tags.map((t) => t.toLowerCase());
+  if (loweredTags.includes('young') || loweredTags.includes('teen') || loweredTags.includes('child')) {
+    return 'young';
+  }
+  if (loweredTags.includes('middle-aged') || loweredTags.includes('adult')) {
+    return 'middle-aged';
+  }
+  if (loweredTags.includes('old') || loweredTags.includes('elderly') || loweredTags.includes('senior')) {
+    return 'old';
+  }
+  const desc = description.toLowerCase();
+  if (/\byoung\b|\bjovem\b/.test(desc)) return 'young';
+  if (/\bmiddle-aged\b|\badulto\b|\badulta\b/.test(desc)) return 'middle-aged';
+  if (/\bold\b|\bmature\b|\belderly\b|\bmaduro\b|\bmadura\b/.test(desc)) return 'old';
+  return null;
+}
+
 function normalizeFishModel(raw: FishRawModel): VoiceItem | null {
   const id = typeof raw._id === 'string' ? raw._id.trim() : '';
   if (!id) return null;
@@ -215,6 +234,7 @@ function normalizeFishModel(raw: FishRawModel): VoiceItem | null {
       : null;
 
   const gender = inferGender(tags, description);
+  const age = inferAge(tags, description);
   const firstSample = samples[0] ?? null;
 
   const primaryLanguage =
@@ -234,6 +254,7 @@ function normalizeFishModel(raw: FishRawModel): VoiceItem | null {
     language: primaryLanguage,
     languages,
     gender,
+    age,
     category: primaryCategory,
     tags,
     author,
@@ -256,8 +277,11 @@ export interface ValidatedVoiceQuery {
   page: number;
   page_size: number;
   gender: 'female' | 'male' | 'neutral' | null;
+  age: VoiceAgeOption | null;
+  style: string | null;
   tags: string[];
   author: string | null;
+  has_sample: boolean;
   sort_by: VoiceSortOption;
 }
 
@@ -324,6 +348,37 @@ export function validateVoiceQuery(query: Record<string, unknown>): ValidatedVoi
     }
   }
 
+  let age: VoiceAgeOption | null = null;
+  if (typeof query.age === 'string' && query.age.trim() !== '') {
+    const a = query.age.trim().toLowerCase();
+    if (a === 'young' || a === 'jovem') {
+      age = 'young';
+    } else if (a === 'middle-aged' || a === 'adult' || a === 'adulto' || a === 'adulta') {
+      age = 'middle-aged';
+    } else if (a === 'old' || a === 'senior' || a === 'maduro' || a === 'madura') {
+      age = 'old';
+    } else {
+      throw new FishAudioError(
+        422,
+        'VALIDATION_ERROR',
+        'O parâmetro "age" aceita apenas: young, middle-aged ou old.'
+      );
+    }
+  }
+
+  let style: string | null = null;
+  if (typeof query.style === 'string' && query.style.trim() !== '') {
+    const s = query.style.trim().toLowerCase();
+    if (!/^[a-z0-9_-]{2,40}$/.test(s)) {
+      throw new FishAudioError(
+        422,
+        'VALIDATION_ERROR',
+        'O parâmetro "style" deve conter um identificador de estilo válido (ex.: narration, calm, energetic).'
+      );
+    }
+    style = s;
+  }
+
   const tags: string[] = [];
   if (typeof query.tags === 'string' && query.tags.trim() !== '') {
     const split = query.tags
@@ -349,6 +404,11 @@ export function validateVoiceQuery(query: Record<string, unknown>): ValidatedVoi
     );
   }
 
+  const hasSample =
+    query.has_sample === true ||
+    query.has_sample === 'true' ||
+    query.has_sample === '1';
+
   let sortBy: VoiceSortOption = 'task_count';
   if (typeof query.sort_by === 'string' && query.sort_by.trim() !== '') {
     const candidate = query.sort_by.trim() as VoiceSortOption;
@@ -368,8 +428,11 @@ export function validateVoiceQuery(query: Record<string, unknown>): ValidatedVoi
     page,
     page_size: pageSize,
     gender,
+    age,
+    style,
     tags,
     author: authorRaw || null,
+    has_sample: hasSample,
     sort_by: sortBy,
   };
 }
@@ -523,7 +586,7 @@ export async function searchFishAudioVoices(
     }
   }
 
-  // Gênero na Fish Audio é indexado por tags ("female" / "male"); "neutral" é filtrado complementarmente
+  // Gênero, faixa etária e estilo são indexados nativamente via tags na Fish Audio
   const upstreamTags = new Set<string>(q.tags);
   if (q.gender === 'female' || q.gender === 'male') {
     upstreamTags.add(q.gender);
@@ -533,6 +596,14 @@ export async function searchFishAudioVoices(
     );
   }
 
+  if (q.age) {
+    upstreamTags.add(q.age);
+  }
+
+  if (q.style) {
+    upstreamTags.add(q.style);
+  }
+
   for (const tag of upstreamTags) {
     upstreamUrl.searchParams.append('tag', tag);
   }
@@ -540,6 +611,12 @@ export async function searchFishAudioVoices(
   if (q.author) {
     complementaryNotes.push(
       'O filtro por nome de autor é aplicado de forma complementar sobre os resultados carregados da página.'
+    );
+  }
+
+  if (q.has_sample) {
+    complementaryNotes.push(
+      'O filtro de vozes com amostra de áudio é aplicado de forma complementar sobre os resultados retornados nesta página.'
     );
   }
 
@@ -558,6 +635,10 @@ export async function searchFishAudioVoices(
   if (q.author) {
     const authorLower = q.author.toLowerCase();
     items = items.filter((item) => item.author?.name.toLowerCase().includes(authorLower));
+  }
+
+  if (q.has_sample) {
+    items = items.filter((item) => Boolean(item.sample_audio_url));
   }
 
   if (q.sort_by === 'like_count') {
@@ -594,8 +675,11 @@ export async function searchFishAudioVoices(
       search: q.search,
       language: q.language,
       gender: q.gender,
+      age: q.age,
+      style: q.style,
       tags: q.tags,
       author: q.author,
+      has_sample: q.has_sample,
       sort_by: q.sort_by,
     },
     available_languages: buildAvailableLanguagesList(),

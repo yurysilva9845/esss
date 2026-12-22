@@ -500,7 +500,17 @@ console.log('Salvo em voxai-audio.mp3:', buffer.byteLength, 'bytes');`,
                   <tr>
                     <td className="py-3 px-4 font-mono text-[#8EB0FF]">gender</td>
                     <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
-                    <td className="py-3 px-4">Filtro de gênero vocal: female, male ou neutral.</td>
+                    <td className="py-3 px-4">Filtro de sexo / gênero vocal: female, male ou neutral.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">age</td>
+                    <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
+                    <td className="py-3 px-4">Filtro de faixa etária vocal: young (jovem), middle-aged (adulto) ou old (maduro).</td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">style</td>
+                    <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
+                    <td className="py-3 px-4">Filtro de estilo vocal (ex.: narration, advertisement, conversational, storytelling, gaming, calm, energetic, deep, soft).</td>
                   </tr>
                   <tr>
                     <td className="py-3 px-4 font-mono text-[#8EB0FF]">tags</td>
@@ -511,6 +521,11 @@ console.log('Salvo em voxai-audio.mp3:', buffer.byteLength, 'bytes');`,
                     <td className="py-3 px-4 font-mono text-[#8EB0FF]">author</td>
                     <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
                     <td className="py-3 px-4">Filtro complementar pelo nome do criador nos resultados retornados.</td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">has_sample</td>
+                    <td className="py-3 px-4 font-mono text-[#8B97AE]">boolean</td>
+                    <td className="py-3 px-4">Quando true, retorna apenas vozes que possuem áudio de demonstração.</td>
                   </tr>
                   <tr>
                     <td className="py-3 px-4 font-mono text-[#8EB0FF]">sort_by</td>

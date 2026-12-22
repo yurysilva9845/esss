@@ -23,6 +23,7 @@ export interface VoiceItem {
   language: string;
   languages: string[];
   gender: 'female' | 'male' | 'neutral' | null;
+  age?: 'young' | 'middle-aged' | 'old' | null;
   category: string;
   tags: string[];
   author: VoiceAuthor | null;
@@ -45,6 +46,7 @@ export interface CreateVoicePayload {
 }
 
 export type VoiceSortOption = 'task_count' | 'score' | 'created_at' | 'like_count';
+export type VoiceAgeOption = 'young' | 'middle-aged' | 'old';
 
 export interface VoiceSearchParams {
   search?: string;
@@ -52,8 +54,11 @@ export interface VoiceSearchParams {
   page?: number;
   page_size?: number;
   gender?: string;
+  age?: string;
+  style?: string;
   tags?: string;
   author?: string;
+  has_sample?: boolean;
   sort_by?: VoiceSortOption;
 }
 
@@ -76,8 +81,11 @@ export interface VoicesSearchResponse {
     search: string | null;
     language: string | null;
     gender: string | null;
+    age: VoiceAgeOption | null;
+    style: string | null;
     tags: string[];
     author: string | null;
+    has_sample: boolean;
     sort_by: VoiceSortOption;
   };
   available_languages: LanguageOption[];

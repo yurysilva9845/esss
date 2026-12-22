@@ -81,8 +81,11 @@ export async function searchVoices(
   if (params.page && params.page > 0) qs.set('page', String(params.page));
   if (params.page_size && params.page_size > 0) qs.set('page_size', String(params.page_size));
   if (params.gender?.trim()) qs.set('gender', params.gender.trim());
+  if (params.age?.trim()) qs.set('age', params.age.trim());
+  if (params.style?.trim()) qs.set('style', params.style.trim());
   if (params.tags?.trim()) qs.set('tags', params.tags.trim());
   if (params.author?.trim()) qs.set('author', params.author.trim());
+  if (params.has_sample) qs.set('has_sample', 'true');
   if (params.sort_by) qs.set('sort_by', params.sort_by);
 
   const queryString = qs.toString();

@@ -12,6 +12,7 @@ import {
   Plus,
   RotateCcw,
   Search,
+  SlidersHorizontal,
   Trash2,
   User,
   Volume2,
@@ -71,6 +72,29 @@ const GENDER_OPTIONS: { value: string; label: string }[] = [
   { value: 'neutral', label: 'Neutro' },
 ];
 
+const AGE_OPTIONS: { value: string; label: string }[] = [
+  { value: '', label: 'Todas' },
+  { value: 'young', label: 'Jovem' },
+  { value: 'middle-aged', label: 'Adulto' },
+  { value: 'old', label: 'Maduro' },
+];
+
+const STYLE_OPTIONS: { value: string; label: string }[] = [
+  { value: '', label: 'Todos os estilos' },
+  { value: 'narration', label: 'Narração' },
+  { value: 'advertisement', label: 'Comercial / Anúncio' },
+  { value: 'conversational', label: 'Conversacional' },
+  { value: 'storytelling', label: 'Storytelling' },
+  { value: 'character-voice', label: 'Personagem' },
+  { value: 'gaming', label: 'Games' },
+  { value: 'calm', label: 'Calma' },
+  { value: 'energetic', label: 'Energética' },
+  { value: 'deep', label: 'Grave / Profunda' },
+  { value: 'soft', label: 'Suave' },
+  { value: 'professional', label: 'Profissional' },
+  { value: 'dramatic', label: 'Dramática' },
+];
+
 const PAGE_SIZE_OPTIONS = [10, 20, 40, 60, 100];
 
 const DEFAULT_LANGUAGES: LanguageOption[] = [
@@ -85,6 +109,8 @@ const DEFAULT_LANGUAGES: LanguageOption[] = [
   { code: 'zh', name: 'Chinês', discovered: true },
   { code: 'ko', name: 'Coreano', discovered: true },
 ];
+
+const QUICK_LANGUAGE_CODES = ['', 'pt', 'en', 'es', 'fr', 'de', 'ja'];
 
 function VoiceAvatar({ voice }: { voice: VoiceItem }) {
   const [failed, setFailed] = useState(false);
@@ -127,6 +153,7 @@ export function VoiceLibrary({
   onToggleForm,
 }: VoiceLibraryProps) {
   const [catalogMode, setCatalogMode] = useState<'fish' | 'custom'>('fish');
+  const [filtersOpen, setFiltersOpen] = useState(true);
 
   // Filtros de busca remota
   const [searchInput, setSearchInput] = useState('');
@@ -135,6 +162,9 @@ export function VoiceLibrary({
   const [debouncedAuthor, setDebouncedAuthor] = useState('');
   const [language, setLanguage] = useState('');
   const [gender, setGender] = useState('');
+  const [age, setAge] = useState('');
+  const [style, setStyle] = useState('');
+  const [hasSampleOnly, setHasSampleOnly] = useState(false);
   const [tagsInput, setTagsInput] = useState('');
   const [debouncedTags, setDebouncedTags] = useState('');
   const [sortBy, setSortBy] = useState<VoiceSortOption>('task_count');
@@ -211,8 +241,11 @@ export function VoiceLibrary({
             search: debouncedSearch || undefined,
             language: language || undefined,
             gender: gender || undefined,
+            age: age || undefined,
+            style: style || undefined,
             tags: debouncedTags || undefined,
             author: debouncedAuthor || undefined,
+            has_sample: hasSampleOnly || undefined,
             sort_by: sortBy,
             page: pageNumber,
             page_size: pageSize,
@@ -253,7 +286,18 @@ export function VoiceLibrary({
         }
       }
     },
-    [debouncedSearch, language, gender, debouncedTags, debouncedAuthor, sortBy, pageSize]
+    [
+      debouncedSearch,
+      language,
+      gender,
+      age,
+      style,
+      debouncedTags,
+      debouncedAuthor,
+      hasSampleOnly,
+      sortBy,
+      pageSize,
+    ]
   );
 
   useEffect(() => {
@@ -297,7 +341,6 @@ export function VoiceLibrary({
     };
 
     try {
-      // Carrega a amostra SOMENTE quando o usuário solicita reprodução
       audio.src = voice.sample_audio_url;
       await audio.play();
       setLoadingSampleId(null);
@@ -326,13 +369,71 @@ export function VoiceLibrary({
     setAuthorInput('');
     setLanguage('');
     setGender('');
+    setAge('');
+    setStyle('');
+    setHasSampleOnly(false);
     setTagsInput('');
     setSortBy('task_count');
     setPageSize(20);
   };
 
+  const activeFilterItems: { key: string; label: string; onClear: () => void }[] = [];
+  if (language) {
+    const langObj = languages.find((l) => l.code === language);
+    activeFilterItems.push({
+      key: 'language',
+      label: `Idioma: ${langObj ? `${langObj.name} (${langObj.code})` : language}`,
+      onClear: () => setLanguage(''),
+    });
+  }
+  if (gender) {
+    const gLabel = GENDER_OPTIONS.find((g) => g.value === gender)?.label ?? gender;
+    activeFilterItems.push({
+      key: 'gender',
+      label: `Sexo: ${gLabel}`,
+      onClear: () => setGender(''),
+    });
+  }
+  if (age) {
+    const aLabel = AGE_OPTIONS.find((a) => a.value === age)?.label ?? age;
+    activeFilterItems.push({
+      key: 'age',
+      label: `Faixa etária: ${aLabel}`,
+      onClear: () => setAge(''),
+    });
+  }
+  if (style) {
+    const sLabel = STYLE_OPTIONS.find((s) => s.value === style)?.label ?? style;
+    activeFilterItems.push({
+      key: 'style',
+      label: `Estilo: ${sLabel}`,
+      onClear: () => setStyle(''),
+    });
+  }
+  if (tagsInput.trim()) {
+    activeFilterItems.push({
+      key: 'tags',
+      label: `Tags: ${tagsInput.trim()}`,
+      onClear: () => setTagsInput(''),
+    });
+  }
+  if (authorInput.trim()) {
+    activeFilterItems.push({
+      key: 'author',
+      label: `Autor: ${authorInput.trim()}`,
+      onClear: () => setAuthorInput(''),
+    });
+  }
+  if (hasSampleOnly) {
+    activeFilterItems.push({
+      key: 'has_sample',
+      label: 'Com amostra de áudio',
+      onClear: () => setHasSampleOnly(false),
+    });
+  }
+
   const hasActiveFilters = Boolean(
-    searchInput.trim() || authorInput.trim() || language || gender || tagsInput.trim() || sortBy !== 'task_count'
+    searchInput.trim() || activeFilterItems.length > 0 || sortBy !== 'task_count'
   );
 
   const handleCopy = async (voice: VoiceItem) => {
@@ -381,6 +482,13 @@ export function VoiceLibrary({
     if (g === 'female') return 'Feminina';
     if (g === 'male') return 'Masculina';
     if (g === 'neutral') return 'Neutra';
+    return null;
+  };
+
+  const formatAgeLabel = (a: VoiceItem['age']) => {
+    if (a === 'young') return 'Jovem';
+    if (a === 'middle-aged') return 'Adulta';
+    if (a === 'old') return 'Madura';
     return null;
   };
 
@@ -575,45 +683,54 @@ export function VoiceLibrary({
 
       {catalogMode === 'fish' ? (
         <>
-          {/* Painel de pesquisa e filtros combináveis */}
-          <section className="bg-[#12151D] border border-[#222836] rounded-xl p-5 space-y-4">
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3">
-              {/* Busca principal (nome, descrição, tags, palavras-chave) */}
-              <div className="relative md:col-span-2">
+          {/* Painel completo de pesquisa e filtros */}
+          <section className="bg-[#12151D] border border-[#222836] rounded-xl p-5 space-y-5">
+            {/* Linha superior: Busca + botão recolher/expandir filtros + Ordenação */}
+            <div className="flex flex-col lg:flex-row gap-3">
+              <div className="relative flex-1">
                 <Search className="h-4 w-4 text-[#6F7C94] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                 <input
                   type="text"
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="Pesquisar por nome, descrição, estilo ou palavra-chave..."
-                  className="w-full rounded-lg bg-[#171B26] border border-[#283042] pl-10 pr-4 py-2 text-sm text-[#F4F6FA] placeholder:text-[#636F87] focus:outline-none focus:border-[#4F7CFF]"
+                  className="w-full rounded-lg bg-[#171B26] border border-[#283042] pl-10 pr-9 py-2.5 text-sm text-[#F4F6FA] placeholder:text-[#636F87] focus:outline-none focus:border-[#4F7CFF]"
                 />
+                {searchInput && (
+                  <button
+                    type="button"
+                    onClick={() => setSearchInput('')}
+                    aria-label="Limpar pesquisa"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#7C88A0] hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
               </div>
 
-              {/* Idioma (dinâmico + principais idiomas) */}
-              <div>
-                <select
-                  aria-label="Filtrar por idioma"
-                  value={language}
-                  onChange={(e) => setLanguage(e.target.value)}
-                  className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-sm text-[#F1F4F9] focus:outline-none focus:border-[#4F7CFF]"
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setFiltersOpen((open) => !open)}
+                  aria-expanded={filtersOpen}
+                  className={`inline-flex items-center gap-2 px-3.5 py-2.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+                    filtersOpen || activeFilterItems.length > 0
+                      ? 'bg-[#1B2336] border-[#395591] text-white'
+                      : 'bg-[#171B26] border-[#283042] text-[#C8D1E2] hover:border-[#4F7CFF]'
+                  }`}
                 >
-                  <option value="">Todos os idiomas</option>
-                  {languages.map((lang) => (
-                    <option key={lang.code} value={lang.code}>
-                      {lang.name} ({lang.code})
-                    </option>
-                  ))}
-                </select>
-              </div>
+                  <SlidersHorizontal className="h-3.5 w-3.5 text-[#7AA0FF]" />
+                  <span>
+                    Filtros
+                    {activeFilterItems.length > 0 ? ` (${activeFilterItems.length})` : ''}
+                  </span>
+                </button>
 
-              {/* Ordenação */}
-              <div>
                 <select
                   aria-label="Ordenar vozes"
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as VoiceSortOption)}
-                  className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-sm text-[#F1F4F9] focus:outline-none focus:border-[#4F7CFF]"
+                  className="rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2.5 text-xs font-medium text-[#F1F4F9] focus:outline-none focus:border-[#4F7CFF]"
                 >
                   {SORT_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -621,97 +738,240 @@ export function VoiceLibrary({
                     </option>
                   ))}
                 </select>
-              </div>
-            </div>
-
-            {/* Segunda linha: Gênero, Tags, Autor e Itens por página */}
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 pt-1">
-              <div className="flex items-center gap-1 p-1 rounded-lg bg-[#171B26] border border-[#283042]">
-                {GENDER_OPTIONS.map((opt) => (
-                  <button
-                    key={opt.value || 'all'}
-                    type="button"
-                    onClick={() => setGender(opt.value)}
-                    className={`flex-1 py-1.5 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                      gender === opt.value
-                        ? 'bg-[#252D40] text-white'
-                        : 'text-[#8B97AE] hover:text-white'
-                    }`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              <input
-                type="text"
-                value={tagsInput}
-                onChange={(e) => setTagsInput(e.target.value)}
-                placeholder="Tags vocais (ex.: narration, calm, deep)"
-                className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3.5 py-2 text-xs text-[#F4F6FA] placeholder:text-[#636F87] focus:outline-none focus:border-[#4F7CFF]"
-              />
-
-              <input
-                type="text"
-                value={authorInput}
-                onChange={(e) => setAuthorInput(e.target.value)}
-                placeholder="Filtrar por autor/criador..."
-                className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3.5 py-2 text-xs text-[#F4F6FA] placeholder:text-[#636F87] focus:outline-none focus:border-[#4F7CFF]"
-              />
-
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 flex-1">
-                  <label htmlFor="voices-page-size" className="text-xs text-[#8B97AE] whitespace-nowrap">
-                    Por página
-                  </label>
-                  <select
-                    id="voices-page-size"
-                    value={pageSize}
-                    onChange={(e) => setPageSize(Number(e.target.value))}
-                    className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-2.5 py-2 text-xs font-mono tabular-nums text-[#F1F4F9] focus:outline-none focus:border-[#4F7CFF]"
-                  >
-                    {PAGE_SIZE_OPTIONS.map((size) => (
-                      <option key={size} value={size}>
-                        {size}
-                      </option>
-                    ))}
-                  </select>
-                </div>
 
                 {hasActiveFilters && (
                   <button
                     type="button"
                     onClick={handleResetFilters}
-                    className="inline-flex items-center gap-1 px-2.5 py-2 rounded-lg text-xs text-[#94A0B8] hover:text-white hover:bg-[#1B2130] transition-colors whitespace-nowrap"
+                    className="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-lg text-xs font-medium text-[#94A0B8] hover:text-white hover:bg-[#1B2130] transition-colors whitespace-nowrap"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Limpar</span>
+                    <span>Limpar tudo</span>
                   </button>
                 )}
               </div>
             </div>
 
-            {/* Atalhos rápidos de tags vocais */}
-            <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#1D2331]">
-              <span className="text-[11px] text-[#738099] mr-1">Características rápidas:</span>
-              {QUICK_TAGS.map((tag) => {
-                const active = activeTagsSet.has(tag);
+            {/* Atalhos rápidos de Idioma */}
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-medium text-[#8B97AE] mr-1">Idioma rápido:</span>
+              {QUICK_LANGUAGE_CODES.map((code) => {
+                const langObj = languages.find((l) => l.code === code);
+                const label = code === '' ? 'Todos' : langObj?.name ?? code.toUpperCase();
+                const isActive = language === code;
                 return (
                   <button
-                    key={tag}
+                    key={code || 'all-lang'}
                     type="button"
-                    onClick={() => handleToggleQuickTag(tag)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-mono transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-[#223154] text-[#C5D7FF] border border-[#4F7CFF]'
-                        : 'bg-[#171B26] text-[#94A0B8] border border-[#242B3B] hover:text-white'
+                    onClick={() => setLanguage(code)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      isActive
+                        ? 'bg-[#4F7CFF] text-white'
+                        : 'bg-[#171B26] border border-[#242B3B] text-[#A4B0C6] hover:text-white hover:border-[#3A4660]'
                     }`}
                   >
-                    {tag}
+                    {label}
                   </button>
                 );
               })}
             </div>
+
+            {/* Grade completa de filtros rotulados: Idioma, Sexo, Faixa etária, Estilo, Tags, Autor, Amostra */}
+            {filtersOpen && (
+              <div className="pt-4 border-t border-[#1E2432] space-y-4">
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+                  {/* Filtro 1: Idioma completo (dinâmico) */}
+                  <div className="space-y-1.5">
+                    <label htmlFor="filter-language" className="block text-xs font-medium text-[#A4B0C6]">
+                      Idioma
+                    </label>
+                    <select
+                      id="filter-language"
+                      value={language}
+                      onChange={(e) => setLanguage(e.target.value)}
+                      className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs text-[#F1F4F9] focus:outline-none focus:border-[#4F7CFF]"
+                    >
+                      <option value="">Todos os idiomas ({languages.length})</option>
+                      {languages.map((lang) => (
+                        <option key={lang.code} value={lang.code}>
+                          {lang.name} ({lang.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {/* Filtro 2: Sexo */}
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-[#A4B0C6]">Sexo</span>
+                    <div
+                      role="group"
+                      aria-label="Filtrar por sexo"
+                      className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#171B26] border border-[#283042]"
+                    >
+                      {GENDER_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value || 'all-gender'}
+                          type="button"
+                          onClick={() => setGender(opt.value)}
+                          className={`py-1.5 px-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                            gender === opt.value
+                              ? 'bg-[#252D40] text-white'
+                              : 'text-[#8B97AE] hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Filtro 3: Faixa etária */}
+                  <div className="space-y-1.5">
+                    <span className="block text-xs font-medium text-[#A4B0C6]">Faixa etária</span>
+                    <div
+                      role="group"
+                      aria-label="Filtrar por faixa etária"
+                      className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#171B26] border border-[#283042]"
+                    >
+                      {AGE_OPTIONS.map((opt) => (
+                        <button
+                          key={opt.value || 'all-age'}
+                          type="button"
+                          onClick={() => setAge(opt.value)}
+                          className={`py-1.5 px-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                            age === opt.value
+                              ? 'bg-[#252D40] text-white'
+                              : 'text-[#8B97AE] hover:text-white'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  {/* Filtro 4: Estilo vocal */}
+                  <div className="space-y-1.5">
+                    <label htmlFor="filter-style" className="block text-xs font-medium text-[#A4B0C6]">
+                      Estilo vocal
+                    </label>
+                    <select
+                      id="filter-style"
+                      value={style}
+                      onChange={(e) => setStyle(e.target.value)}
+                      className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs text-[#F1F4F9] focus:outline-none focus:border-[#4F7CFF]"
+                    >
+                      {STYLE_OPTIONS.map((opt) => (
+                        <option key={opt.value || 'all-style'} value={opt.value}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Segunda linha de filtros: Tags, Autor, Por página e Somente com amostra */}
+                <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-end">
+                  <div className="space-y-1.5">
+                    <label htmlFor="filter-tags" className="block text-xs font-medium text-[#A4B0C6]">
+                      Tags vocais (separadas por vírgula)
+                    </label>
+                    <input
+                      id="filter-tags"
+                      type="text"
+                      value={tagsInput}
+                      onChange={(e) => setTagsInput(e.target.value)}
+                      placeholder="Ex.: calm, deep, soft"
+                      className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs text-[#F4F6FA] placeholder:text-[#636F87] focus:outline-none focus:border-[#4F7CFF]"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="filter-author" className="block text-xs font-medium text-[#A4B0C6]">
+                      Autor / Criador
+                    </label>
+                    <input
+                      id="filter-author"
+                      type="text"
+                      value={authorInput}
+                      onChange={(e) => setAuthorInput(e.target.value)}
+                      placeholder="Nome do criador..."
+                      className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs text-[#F4F6FA] placeholder:text-[#636F87] focus:outline-none focus:border-[#4F7CFF]"
+                    />
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label htmlFor="voices-page-size" className="block text-xs font-medium text-[#A4B0C6]">
+                      Resultados por página
+                    </label>
+                    <select
+                      id="voices-page-size"
+                      value={pageSize}
+                      onChange={(e) => setPageSize(Number(e.target.value))}
+                      className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs font-mono tabular-nums text-[#F1F4F9] focus:outline-none focus:border-[#4F7CFF]"
+                    >
+                      {PAGE_SIZE_OPTIONS.map((size) => (
+                        <option key={size} value={size}>
+                          {size} vozes por página
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <label className="flex items-center justify-between gap-3 rounded-lg bg-[#171B26] border border-[#283042] px-3.5 py-2 cursor-pointer select-none">
+                    <span className="text-xs font-medium text-[#DCE3F0]">
+                      Somente com amostra de áudio
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={hasSampleOnly}
+                      onChange={(e) => setHasSampleOnly(e.target.checked)}
+                      className="h-4 w-4 accent-[#4F7CFF] rounded cursor-pointer"
+                    />
+                  </label>
+                </div>
+
+                {/* Atalhos rápidos de características vocais */}
+                <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#1D2331]">
+                  <span className="text-[11px] text-[#738099] mr-1">Características rápidas:</span>
+                  {QUICK_TAGS.map((tag) => {
+                    const active = activeTagsSet.has(tag);
+                    return (
+                      <button
+                        key={tag}
+                        type="button"
+                        onClick={() => handleToggleQuickTag(tag)}
+                        className={`px-2.5 py-1 rounded-md text-xs font-mono transition-colors whitespace-nowrap ${
+                          active
+                            ? 'bg-[#223154] text-[#C5D7FF] border border-[#4F7CFF]'
+                            : 'bg-[#171B26] text-[#94A0B8] border border-[#242B3B] hover:text-white'
+                        }`}
+                      >
+                        {tag}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Barra de filtros ativos removíveis individualmente */}
+            {activeFilterItems.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#1D2331]">
+                <span className="text-xs text-[#7C88A0]">Filtros ativos:</span>
+                {activeFilterItems.map((item) => (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={item.onClear}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#1C2538] border border-[#32497A] text-xs text-[#DCE7FF] hover:bg-[#24314A] transition-colors whitespace-nowrap"
+                  >
+                    <span>{item.label}</span>
+                    <X className="h-3 w-3 text-[#9BB6F5]" />
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* Nota transparente quando algum critério é complementar no backend */}
             {complementaryNotes.length > 0 && (
@@ -746,7 +1006,7 @@ export function VoiceLibrary({
             </div>
             {pagination?.window_limited && !pagination.has_more && voices.length > 0 && (
               <span className="font-sans text-[#7C88A0]">
-                Combine idioma, tags ou palavras-chave para explorar mais vozes além desta janela.
+                Combine idioma, sexo, idade, estilo ou palavras-chave para explorar mais vozes.
               </span>
             )}
           </div>
@@ -797,7 +1057,7 @@ export function VoiceLibrary({
                 Nenhuma voz encontrada com estes filtros
               </h3>
               <p className="text-xs text-[#8B97AE] max-w-md mx-auto">
-                Tente remover algumas tags, alterar o idioma ou pesquisar por termos mais amplos.
+                Tente remover alguns filtros (como faixa etária ou estilo) ou ampliar o idioma e termos de busca.
               </p>
               <button
                 type="button"
@@ -817,6 +1077,7 @@ export function VoiceLibrary({
                   const isPlayingSample = playingSampleId === voice.voice_id;
                   const isLoadingSample = loadingSampleId === voice.voice_id;
                   const genderLabel = formatGenderLabel(voice.gender);
+                  const ageLabel = formatAgeLabel(voice.age);
 
                   return (
                     <article
@@ -841,10 +1102,16 @@ export function VoiceLibrary({
                                     <span>{genderLabel}</span>
                                   </>
                                 )}
+                                {ageLabel && (
+                                  <>
+                                    <span aria-hidden="true">·</span>
+                                    <span>{ageLabel}</span>
+                                  </>
+                                )}
                                 {voice.author?.name && (
                                   <>
                                     <span aria-hidden="true">·</span>
-                                    <span className="inline-flex items-center gap-1 truncate max-w-[160px]">
+                                    <span className="inline-flex items-center gap-1 truncate max-w-[150px]">
                                       <User className="h-3 w-3 shrink-0" />
                                       <span className="truncate">{voice.author.name}</span>
                                     </span>
@@ -867,14 +1134,12 @@ export function VoiceLibrary({
                           </p>
                         )}
 
-                        {/* Tags em texto limpo separado por ponto (zero clutter de pílulas) */}
                         {voice.tags.length > 0 && (
                           <div className="text-xs text-[#7C8AA3] truncate">
                             {voice.tags.slice(0, 6).join(' · ')}
                           </div>
                         )}
 
-                        {/* Métricas reais + voice_id */}
                         <div className="pt-2.5 border-t border-[#1D2331] flex flex-wrap items-center justify-between gap-2 text-xs text-[#8B97AE] font-mono tabular-nums">
                           <div className="flex items-center gap-3">
                             <span className="inline-flex items-center gap-1" title="Curtidas">
@@ -910,7 +1175,6 @@ export function VoiceLibrary({
                         )}
                       </div>
 
-                      {/* Ações do card */}
                       <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-[#1D2331]">
                         <div className="flex items-center gap-2">
                           <button
@@ -966,7 +1230,6 @@ export function VoiceLibrary({
                 })}
               </div>
 
-              {/* Paginação real: botão Carregar mais */}
               {pagination?.has_more && (
                 <div className="flex justify-center pt-2">
                   <button
@@ -990,7 +1253,7 @@ export function VoiceLibrary({
           )}
         </>
       ) : (
-        /* Aba de vozes salvas localmente (Sarah + cadastradas por ID) */
+        /* Aba de vozes salvas localmente */
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {customVoices.map((voice) => {
             const isSelected = voice.voice_id === selectedVoice.voice_id;
