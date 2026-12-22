@@ -552,6 +552,7 @@ export default function App() {
                 saveToHistory={saveToHistory}
                 onChangeSaveToHistory={setSaveToHistory}
                 config={config}
+                backendOnline={health !== null}
                 apiKeyConfigured={health?.apiKeyConfigured ?? false}
                 isGenerating={isGenerating}
                 streamBytes={streamBytes}

@@ -32,6 +32,7 @@ interface StudioEditorProps {
   saveToHistory: boolean;
   onChangeSaveToHistory: (save: boolean) => void;
   config: PublicConfig | null;
+  backendOnline: boolean;
   apiKeyConfigured: boolean;
   isGenerating: boolean;
   streamBytes: number;
@@ -60,6 +61,7 @@ export function StudioEditor({
   saveToHistory,
   onChangeSaveToHistory,
   config,
+  backendOnline,
   apiKeyConfigured,
   isGenerating,
   streamBytes,
@@ -260,12 +262,22 @@ export function StudioEditor({
           </div>
         )}
 
-        {!apiKeyConfigured && !error && (
+        {!backendOnline && !error && (
+          <div className="mx-6 mb-5 rounded-lg border border-[#EF4444]/35 bg-[#241318] px-4 py-3 flex items-start gap-3">
+            <AlertCircle className="h-4 w-4 text-[#F87171] shrink-0 mt-0.5" />
+            <div className="text-xs leading-relaxed text-[#FCA5A5]">
+              <span className="font-semibold">Backend indisponível no momento.</span>{' '}
+              O servidor não respondeu em <code className="font-mono text-white">/api/health</code>. Verifique se a função backend está publicada e ativa.
+            </div>
+          </div>
+        )}
+
+        {backendOnline && !apiKeyConfigured && !error && (
           <div className="mx-6 mb-5 rounded-lg border border-[#F59E0B]/30 bg-[#1F1A10] px-4 py-3 flex items-start gap-3">
             <AlertCircle className="h-4 w-4 text-[#FBBF24] shrink-0 mt-0.5" />
             <div className="text-xs leading-relaxed text-[#FDE68A]">
               <span className="font-semibold">Síntese aguardando credencial no servidor.</span>{' '}
-              A biblioteca pública de vozes já está operacional; ative a credencial da Fish Audio no ambiente do backend para sintetizar arquivos MP3 reais.
+              A biblioteca pública de vozes já está operacional; configure a variável de ambiente da Fish Audio no servidor (ex.: Environment Variables da Vercel) para sintetizar arquivos MP3 reais.
             </div>
           </div>
         )}
