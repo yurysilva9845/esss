@@ -13,7 +13,7 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
       title: 'VoxAI Studio API',
       version: API_VERSION,
       description:
-        'API pública de descoberta de vozes e geração de áudio MP3 natural integrada à Fish Audio utilizando exclusivamente o modelo gratuito s3-pro-free. Não exige autenticação ou tokens para os endpoints públicos.',
+        'API pública de descoberta de vozes e geração de áudio natural integrada à Fish Audio (modelo gratuito s3-pro-free), à FreeTTS API (2.489+ vozes neurais com MP3, WAV, OGG e SRT) e à Speechify API (Simba 3.5, 3.2 e 3.0 em 48 idiomas com MP3, WAV, OGG, AAC, SSML e streaming real). Não exige autenticação dos consumidores nos endpoints públicos.',
     },
     servers: [
       {
@@ -23,12 +23,16 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
     ],
     tags: [
       {
+        name: 'Modelos e Provedores',
+        description: 'Descoberta de provedores (fish_audio, freetts, speechify) e modelos disponíveis (s3-pro-free, freetts-neural, simba-3.5, simba-3.2, simba-3.0).',
+      },
+      {
         name: 'Vozes',
-        description: 'Pesquisa, filtros, paginação e idiomas disponíveis na biblioteca real da Fish Audio.',
+        description: 'Pesquisa, filtros por provedor/modelo/idioma/gênero/tags, paginação e idiomas disponíveis.',
       },
       {
         name: 'Síntese',
-        description: `Geração de áudio MP3 natural com o modelo gratuito ${LOCKED_FISH_MODEL}.`,
+        description: `Geração de áudio (MP3, WAV, OGG, AAC) e streaming real nos provedores Fish Audio (${LOCKED_FISH_MODEL}), FreeTTS API e Speechify (Simba 3.5/3.2/3.0).`,
       },
       {
         name: 'Sistema',
@@ -36,17 +40,75 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
       },
       {
         name: 'Histórico',
-        description: 'Consulta e download de áudios MP3 gerados e armazenados localmente.',
+        description: 'Consulta e download de áudios gerados e armazenados localmente.',
       },
     ],
     paths: {
+      '/api/models': {
+        get: {
+          tags: ['Modelos e Provedores'],
+          summary: 'Listar provedores e modelos selecionáveis',
+          description:
+            'Retorna todos os provedores (fish_audio, freetts, speechify) e modelos disponíveis (s3-pro-free, freetts-neural, simba-3.5, simba-3.2, simba-3.0), com formatos suportados, limite de caracteres, suporte a streaming/SSML/SRT e exemplo pronto de requisição.',
+          parameters: [
+            {
+              name: 'provider',
+              in: 'query',
+              required: false,
+              description: 'Filtra os modelos de um provedor específico (fish_audio, freetts ou speechify).',
+              schema: {
+                type: 'string',
+                enum: ['fish_audio', 'freetts', 'speechify'],
+              },
+              example: 'speechify',
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Lista de provedores e modelos disponíveis retornada com sucesso.',
+              content: {
+                'application/json': {
+                  schema: { type: 'object' },
+                },
+              },
+            },
+          },
+        },
+      },
       '/api/voices': {
         get: {
           tags: ['Vozes'],
-          summary: 'Pesquisar e filtrar vozes da biblioteca Fish Audio',
+          summary: 'Pesquisar e filtrar vozes por provedor e modelo',
           description:
-            'Consulta em tempo real a biblioteca pública da Fish Audio com suporte a busca textual, idioma, gênero, tags, autor, ordenação e paginação com cache no servidor.',
+            'Consulta o catálogo de vozes da Fish Audio (padrão), FreeTTS API (?provider=freetts) ou Speechify (?provider=speechify&model=simba-3.5|simba-3.2|simba-3.0) com busca textual, idioma, gênero, tags, autor, ordenação e paginação.',
           parameters: [
+            {
+              name: 'provider',
+              in: 'query',
+              required: false,
+              description:
+                'Provedor do catálogo de vozes: fish_audio (padrão), freetts (2.489+ vozes neurais) ou speechify (Simba 3.5/3.2/3.0).',
+              schema: {
+                type: 'string',
+                enum: ['fish_audio', 'freetts', 'speechify'],
+                default: 'fish_audio',
+              },
+              example: 'fish_audio',
+            },
+            {
+              name: 'model',
+              in: 'query',
+              required: false,
+              description: 'No provedor speechify, filtra vozes compatíveis com o modelo (simba-3.5, simba-3.2 ou simba-3.0).',
+              schema: { type: 'string', enum: ['simba-3.5', 'simba-3.2', 'simba-3.0'] },
+            },
+            {
+              name: 'free_only',
+              in: 'query',
+              required: false,
+              description: 'No provedor freetts, retorna apenas vozes disponíveis no plano gratuito (RequiresPro=false).',
+              schema: { type: 'boolean', default: false },
+            },
             {
               name: 'search',
               in: 'query',
@@ -174,9 +236,23 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
       '/api/voices/languages': {
         get: {
           tags: ['Vozes'],
-          summary: 'Listar idiomas disponíveis na biblioteca',
+          summary: 'Listar idiomas disponíveis por provedor',
           description:
-            'Retorna a lista de idiomas identificados dinamicamente na biblioteca da Fish Audio junto aos principais códigos suportados.',
+            'Retorna a lista de idiomas disponíveis na biblioteca do provedor escolhido (fish_audio, freetts ou speechify).',
+          parameters: [
+            {
+              name: 'provider',
+              in: 'query',
+              required: false,
+              description: 'Provedor cujos idiomas devem ser listados: fish_audio (padrão), freetts ou speechify.',
+              schema: {
+                type: 'string',
+                enum: ['fish_audio', 'freetts', 'speechify'],
+                default: 'fish_audio',
+              },
+              example: 'speechify',
+            },
+          ],
           responses: {
             '200': {
               description: 'Lista de idiomas retornada com sucesso.',
@@ -214,35 +290,98 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
       '/api/synthesize': {
         post: {
           tags: ['Síntese'],
-          summary: 'Gerar áudio MP3 a partir de texto e voz',
-          description: `Sintetiza o texto fornecido em áudio MP3 utilizando exclusivamente o modelo gratuito ${LOCKED_FISH_MODEL} da Fish Audio. Suporta tags inline de direção como [excited], [whispering], [laughing], [sad], [angry] e [break]. Limite de ${MAX_TEXT_LENGTH} caracteres por requisição.`,
+          summary: 'Gerar áudio escolhendo provedor, modelo, voz e formato',
+          description: `Sintetiza o texto fornecido no provedor escolhido via campo "provider": Fish Audio (modelo gratuito ${LOCKED_FISH_MODEL}, até ${MAX_TEXT_LENGTH} chars, tags inline como [excited] e [break]), FreeTTS API (2.489+ vozes neurais com MP3/WAV/OGG, rate, pitch e legendas SRT) ou Speechify API (modelos simba-3.5, simba-3.2 ou simba-3.0 com MP3/WAV/OGG/AAC, SSML e até 20.000 chars).`,
           requestBody: {
             required: true,
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/SynthesizeRequest' },
-                example: {
-                  text: 'Olá! Esta é uma demonstração da API do VoxAI Studio.',
-                  voice_id: '933563129e564b19a115bedd57b7406a',
+                examples: {
+                  fishAudio: {
+                    summary: 'Fish Audio (s3-pro-free)',
+                    value: {
+                      provider: 'fish_audio',
+                      text: '[excited] Olá! Esta é uma demonstração com Fish Audio S3 Pro Free.',
+                      voice_id: '933563129e564b19a115bedd57b7406a',
+                      speed: 1.0,
+                      mp3_bitrate: 128,
+                    },
+                  },
+                  speechifySimba35: {
+                    summary: 'Speechify (Simba 3.5 — Português)',
+                    value: {
+                      provider: 'speechify',
+                      speechify_model: 'simba-3.5',
+                      text: 'Olá! Áudio gerado com Speechify Simba 3.5 em português.',
+                      voice_id: 'fabio-agent',
+                      language: 'pt-BR',
+                      audio_format: 'mp3',
+                      mp3_bitrate: 128,
+                    },
+                  },
+                  speechifySimba32: {
+                    summary: 'Speechify (Simba 3.2 — Inglês)',
+                    value: {
+                      provider: 'speechify',
+                      speechify_model: 'simba-3.2',
+                      text: 'Hello! Expressive English speech using Speechify Simba 3.2.',
+                      voice_id: 'harper_32',
+                      language: 'en-US',
+                      audio_format: 'mp3',
+                    },
+                  },
+                  freettsNeural: {
+                    summary: 'FreeTTS API (Vozes Neurais + SRT)',
+                    value: {
+                      provider: 'freetts',
+                      text: 'Olá! Narração gerada pela FreeTTS API com controle de velocidade e tom.',
+                      voice_id: 'pt-BR-FranciscaNeural',
+                      output_format: 'mp3',
+                      rate: '+0%',
+                      pitch: '+0Hz',
+                    },
+                  },
                 },
               },
             },
           },
           responses: {
             '200': {
-              description: 'Áudio MP3 binário gerado com sucesso.',
+              description: 'Áudio binário gerado com sucesso (audio/mpeg, audio/wav, audio/ogg ou audio/aac).',
               headers: {
+                'X-VoxAI-Provider': {
+                  description: 'Provedor efetivamente utilizado (fish_audio, freetts ou speechify).',
+                  schema: { type: 'string', example: 'speechify' },
+                },
                 'X-VoxAI-Model': {
-                  description: 'Modelo efetivamente utilizado (sempre s3-pro-free).',
-                  schema: { type: 'string', example: 's3-pro-free' },
+                  description: 'Modelo efetivamente utilizado (s3-pro-free, freetts-neural, simba-3.5, simba-3.2 ou simba-3.0).',
+                  schema: { type: 'string', example: 'simba-3.5' },
                 },
                 'X-VoxAI-Byte-Length': {
-                  description: 'Tamanho do áudio MP3 em bytes.',
+                  description: 'Tamanho do áudio gerado em bytes.',
                   schema: { type: 'string', example: '48210' },
+                },
+                'X-VoxAI-Cache': {
+                  description: 'Status do cache em memória do servidor (HIT, MISS ou COALESCED).',
+                  schema: { type: 'string', example: 'MISS' },
+                },
+                'X-VoxAI-Srt-Url': {
+                  description: 'URL relativa para baixar legendas SRT sincronizadas (quando provider=freetts).',
+                  schema: { type: 'string', example: '/api/freetts/srt/uuid' },
                 },
               },
               content: {
                 'audio/mpeg': {
+                  schema: { type: 'string', format: 'binary' },
+                },
+                'audio/wav': {
+                  schema: { type: 'string', format: 'binary' },
+                },
+                'audio/ogg': {
+                  schema: { type: 'string', format: 'binary' },
+                },
+                'audio/aac': {
                   schema: { type: 'string', format: 'binary' },
                 },
               },
@@ -281,26 +420,49 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
       '/api/synthesize/stream': {
         post: {
           tags: ['Síntese'],
-          summary: 'Gerar áudio MP3 em streaming contínuo',
+          summary: 'Gerar áudio em streaming progressivo (Fish Audio e Speechify)',
           description:
-            'Encaminha blocos binários de áudio MP3 em tempo real assim que são gerados pelo modelo gratuito s3-pro-free.',
+            'Encaminha blocos binários de áudio em tempo real assim que são gerados pela Fish Audio (s3-pro-free) ou pela Speechify API (simba-3.5, simba-3.2, simba-3.0 em MP3/OGG/AAC). Quando provider=freetts ou formato WAV na Speechify, realiza entrega compatível automaticamente.',
           requestBody: {
             required: true,
             content: {
               'application/json': {
                 schema: { $ref: '#/components/schemas/SynthesizeRequest' },
-                example: {
-                  text: '[excited] Streaming de áudio em tempo real no VoxAI Studio!',
-                  voice_id: '933563129e564b19a115bedd57b7406a',
+                examples: {
+                  fishStream: {
+                    summary: 'Streaming Fish Audio (s3-pro-free)',
+                    value: {
+                      provider: 'fish_audio',
+                      text: '[excited] Streaming de áudio em tempo real no VoxAI Studio!',
+                      voice_id: '933563129e564b19a115bedd57b7406a',
+                    },
+                  },
+                  speechifyStream: {
+                    summary: 'Streaming Speechify (simba-3.5)',
+                    value: {
+                      provider: 'speechify',
+                      speechify_model: 'simba-3.5',
+                      text: 'Streaming progressivo com o modelo Simba 3.5 da Speechify.',
+                      voice_id: 'fabio-agent',
+                      language: 'pt-BR',
+                      audio_format: 'mp3',
+                    },
+                  },
                 },
               },
             },
           },
           responses: {
             '200': {
-              description: 'Fluxo chunked de bytes MP3.',
+              description: 'Fluxo chunked de bytes de áudio.',
               content: {
                 'audio/mpeg': {
+                  schema: { type: 'string', format: 'binary' },
+                },
+                'audio/ogg': {
+                  schema: { type: 'string', format: 'binary' },
+                },
+                'audio/aac': {
                   schema: { type: 'string', format: 'binary' },
                 },
               },
@@ -323,6 +485,37 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
             },
             '504': {
               description: 'Tempo limite excedido.',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } },
+            },
+          },
+        },
+      },
+      '/api/freetts/srt/{fileId}': {
+        get: {
+          tags: ['Síntese'],
+          summary: 'Baixar legendas SRT sincronizadas (FreeTTS API)',
+          description:
+            'Retorna o arquivo de legendas SRT em nível de palavra gerado junto com o áudio na FreeTTS API (válido por 1 hora).',
+          parameters: [
+            {
+              name: 'fileId',
+              in: 'path',
+              required: true,
+              description: 'UUID retornado no cabeçalho X-VoxAI-File-Id após síntese com provider="freetts".',
+              schema: { type: 'string', format: 'uuid' },
+            },
+          ],
+          responses: {
+            '200': {
+              description: 'Legendas SRT retornadas com sucesso.',
+              content: { 'text/plain': { schema: { type: 'string' } } },
+            },
+            '404': {
+              description: 'Legendas não encontradas ou expiradas.',
+              content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } },
+            },
+            '422': {
+              description: 'fileId inválido.',
               content: { 'application/json': { schema: { $ref: '#/components/schemas/ApiError' } } },
             },
           },
@@ -393,8 +586,13 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
           ],
           responses: {
             '200': {
-              description: 'Arquivo MP3 retornado.',
-              content: { 'audio/mpeg': { schema: { type: 'string', format: 'binary' } } },
+              description: 'Arquivo de áudio retornado (MP3, WAV, OGG ou AAC conforme o formato gerado).',
+              content: {
+                'audio/mpeg': { schema: { type: 'string', format: 'binary' } },
+                'audio/wav': { schema: { type: 'string', format: 'binary' } },
+                'audio/ogg': { schema: { type: 'string', format: 'binary' } },
+                'audio/aac': { schema: { type: 'string', format: 'binary' } },
+              },
             },
             '404': {
               description: 'Áudio não encontrado.',
@@ -410,17 +608,43 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
           type: 'object',
           required: ['text'],
           properties: {
+            provider: {
+              type: 'string',
+              enum: ['fish_audio', 'freetts', 'speechify'],
+              default: 'fish_audio',
+              description:
+                'Provedor de síntese: fish_audio (s3-pro-free), freetts (FreeTTS API) ou speechify (Simba 3.5/3.2/3.0).',
+            },
             text: {
               type: 'string',
               minLength: 1,
-              maxLength: MAX_TEXT_LENGTH,
-              description: 'Texto a ser convertido em áudio. Aceita tags de emoção entre colchetes.',
+              maxLength: 20000,
+              description:
+                'Texto a ser convertido em áudio. Aceita tags entre colchetes no Fish Audio e SSML (<speak>...</speak>) na Speechify.',
               example: 'Olá! Esta é uma demonstração da API.',
             },
             voice_id: {
               type: 'string',
-              description: 'Identificador real da voz selecionada na biblioteca Fish Audio.',
+              description:
+                'Identificador da voz (reference_id na Fish Audio, ShortName como pt-BR-FranciscaNeural na FreeTTS ou voice_id como fabio-agent na Speechify).',
               example: '933563129e564b19a115bedd57b7406a',
+            },
+            speechify_model: {
+              type: 'string',
+              enum: ['simba-3.5', 'simba-3.2', 'simba-3.0'],
+              default: 'simba-3.5',
+              description: 'Modelo Simba utilizado quando provider=speechify.',
+            },
+            language: {
+              type: 'string',
+              description: 'Idioma opcional (ex.: pt-BR, en-US, fr-FR) para orientar a pronúncia na Speechify API.',
+              example: 'pt-BR',
+            },
+            audio_format: {
+              type: 'string',
+              enum: ['mp3', 'wav', 'ogg', 'aac'],
+              default: 'mp3',
+              description: 'Formato de áudio na Speechify API (mp3, wav, ogg ou aac).',
             },
             speed: {
               type: 'number',
@@ -429,11 +653,27 @@ export function buildOpenApiSpec(baseUrl: string): Record<string, unknown> {
               default: 1.0,
               description: 'Velocidade de fala entre 0.5x e 2.0x.',
             },
+            rate: {
+              type: 'string',
+              description: 'Velocidade percentual opcional na FreeTTS API (-50% a +100%, ex.: +0%, +25%).',
+              example: '+0%',
+            },
+            pitch: {
+              type: 'string',
+              description: 'Deslocamento de tom opcional na FreeTTS API (-20Hz a +20Hz, ex.: +0Hz, +5Hz).',
+              example: '+0Hz',
+            },
+            output_format: {
+              type: 'string',
+              enum: ['mp3', 'mp3-hd', 'wav', 'ogg'],
+              default: 'mp3',
+              description: 'Formato de áudio na FreeTTS API (mp3, mp3-hd, wav ou ogg). Na Fish Audio utiliza sempre mp3.',
+            },
             mp3_bitrate: {
               type: 'integer',
               enum: [64, 128, 192],
               default: 128,
-              description: 'Taxa de bits do MP3 gerado em kbps.',
+              description: 'Taxa de bits do MP3 gerado em kbps (Fish Audio e Speechify).',
             },
             saveToHistory: {
               type: 'boolean',

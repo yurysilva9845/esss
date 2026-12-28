@@ -1,3 +1,12 @@
+import crypto from 'node:crypto';
+import type { IncomingMessage } from 'node:http';
+import { performance } from 'node:perf_hooks';
+import {
+  FishHttpTransportError,
+  type HttpPhaseTimings,
+  readStreamToBuffer,
+  requestFishHttps,
+} from './httpClient.ts';
 import { DEFAULT_SARAH_REFERENCE_ID } from './store.ts';
 
 export const FISH_AUDIO_TTS_ENDPOINT = 'https://api.fish.audio/v1/tts';
@@ -13,6 +22,36 @@ export const MAX_TEXT_LENGTH = 5000;
 export const ALLOWED_MP3_BITRATES = [64, 128, 192] as const;
 export type AllowedMp3Bitrate = (typeof ALLOWED_MP3_BITRATES)[number];
 
+/**
+ * Cache LRU curto em memória para sínteses idênticas (mesmo texto, voz, formato, bitrate e velocidade).
+ * - Nunca mistura resultados de entradas diferentes (chave SHA-256 exata de todos os parâmetros).
+ * - Nunca armazena indefinidamente (TTL curto de 5 minutos e teto estrito de itens e bytes).
+ * - Fica estritamente na memória do processo e não envia Cache-Control público ao navegador/CDN.
+ */
+const SYNTHESIS_CACHE_TTL_MS = 5 * 60_000;
+const SYNTHESIS_CACHE_MAX_ENTRIES = 25;
+const SYNTHESIS_CACHE_MAX_BYTES = 16 * 1024 * 1024; // 16 MB
+
+interface SynthesisCacheEntry {
+  audioBuffer: Buffer;
+  contentType: string;
+  expiresAt: number;
+  sizeBytes: number;
+}
+
+const synthesisCache = new Map<string, SynthesisCacheEntry>();
+let synthesisCacheTotalBytes = 0;
+
+interface InFlightSynthesis {
+  promise: Promise<{
+    audioBuffer: Buffer;
+    contentType: string;
+    timings: HttpPhaseTimings;
+  }>;
+}
+
+const inFlightSyntheses = new Map<string, InFlightSynthesis>();
+
 export interface ValidatedSynthesisInput {
   text: string;
   reference_id: string;
@@ -21,6 +60,29 @@ export interface ValidatedSynthesisInput {
   mp3_bitrate: AllowedMp3Bitrate;
   speed: number;
   saveToHistory: boolean;
+}
+
+export type SynthesisCacheStatus = 'HIT' | 'MISS' | 'COALESCED';
+
+export interface SynthesisDiagnostics {
+  startedAt: string;
+  mode: 'standard' | 'stream';
+  model: typeof LOCKED_FISH_MODEL;
+  cache: SynthesisCacheStatus;
+  socketReused: boolean;
+  dnsMs: number;
+  tcpMs: number;
+  tlsMs: number;
+  connectMs: number;
+  ttfbMs: number;
+  firstByteMs: number | null;
+  transferMs: number;
+  fishTotalMs: number;
+  apiOverheadMs: number;
+  totalMs: number;
+  sizeBytes: number;
+  textLength: number;
+  referenceId: string;
 }
 
 export class FishAudioError extends Error {
@@ -64,6 +126,124 @@ function getTimeoutMs(): number {
     return parsed;
   }
   return 60000;
+}
+
+function roundMs(value: number): number {
+  return Math.round(Math.max(0, value) * 10) / 10;
+}
+
+export function buildSynthesisCacheKey(input: ValidatedSynthesisInput): string {
+  const canonical = JSON.stringify([
+    LOCKED_FISH_MODEL,
+    input.text,
+    input.reference_id,
+    input.format,
+    input.mp3_bitrate,
+    input.speed,
+  ]);
+  return crypto.createHash('sha256').update(canonical).digest('hex');
+}
+
+function evictExpiredCacheEntries(now: number): void {
+  for (const [key, entry] of synthesisCache.entries()) {
+    if (entry.expiresAt <= now) {
+      synthesisCache.delete(key);
+      synthesisCacheTotalBytes = Math.max(0, synthesisCacheTotalBytes - entry.sizeBytes);
+    }
+  }
+}
+
+export function getCachedSynthesis(cacheKey: string): SynthesisCacheEntry | null {
+  const entry = synthesisCache.get(cacheKey);
+  if (!entry) return null;
+  const now = Date.now();
+  if (entry.expiresAt <= now) {
+    synthesisCache.delete(cacheKey);
+    synthesisCacheTotalBytes = Math.max(0, synthesisCacheTotalBytes - entry.sizeBytes);
+    return null;
+  }
+  // Atualiza ordem LRU
+  synthesisCache.delete(cacheKey);
+  synthesisCache.set(cacheKey, entry);
+  return entry;
+}
+
+export function storeCachedSynthesis(
+  cacheKey: string,
+  audioBuffer: Buffer,
+  contentType = 'audio/mpeg'
+): void {
+  const sizeBytes = audioBuffer.byteLength;
+  if (sizeBytes === 0 || sizeBytes > SYNTHESIS_CACHE_MAX_BYTES / 2) {
+    return;
+  }
+
+  const now = Date.now();
+  evictExpiredCacheEntries(now);
+
+  const existing = synthesisCache.get(cacheKey);
+  if (existing) {
+    synthesisCache.delete(cacheKey);
+    synthesisCacheTotalBytes = Math.max(0, synthesisCacheTotalBytes - existing.sizeBytes);
+  }
+
+  while (
+    synthesisCache.size >= SYNTHESIS_CACHE_MAX_ENTRIES ||
+    synthesisCacheTotalBytes + sizeBytes > SYNTHESIS_CACHE_MAX_BYTES
+  ) {
+    const oldestKey = synthesisCache.keys().next().value;
+    if (!oldestKey) break;
+    const oldest = synthesisCache.get(oldestKey);
+    synthesisCache.delete(oldestKey);
+    if (oldest) {
+      synthesisCacheTotalBytes = Math.max(0, synthesisCacheTotalBytes - oldest.sizeBytes);
+    }
+  }
+
+  synthesisCache.set(cacheKey, {
+    audioBuffer,
+    contentType,
+    expiresAt: now + SYNTHESIS_CACHE_TTL_MS,
+    sizeBytes,
+  });
+  synthesisCacheTotalBytes += sizeBytes;
+}
+
+export function logSynthesisDiagnostics(diag: SynthesisDiagnostics): void {
+  console.log(
+    `[VoxAI Perf] ${JSON.stringify({
+      startedAt: diag.startedAt,
+      mode: diag.mode,
+      model: diag.model,
+      cache: diag.cache,
+      socketReused: diag.socketReused,
+      connectMs: diag.connectMs,
+      dnsMs: diag.dnsMs,
+      tcpMs: diag.tcpMs,
+      tlsMs: diag.tlsMs,
+      ttfbMs: diag.ttfbMs,
+      firstByteMs: diag.firstByteMs,
+      transferMs: diag.transferMs,
+      fishTotalMs: diag.fishTotalMs,
+      apiOverheadMs: diag.apiOverheadMs,
+      totalMs: diag.totalMs,
+      sizeBytes: diag.sizeBytes,
+      textLength: diag.textLength,
+      referenceId: diag.referenceId,
+    })}`
+  );
+}
+
+export function formatServerTimingHeader(diag: SynthesisDiagnostics): string {
+  const parts = [
+    `connect;dur=${diag.connectMs}`,
+    `ttfb;dur=${diag.ttfbMs}`,
+    `transfer;dur=${diag.transferMs}`,
+    `fish;dur=${diag.fishTotalMs}`,
+    `api;dur=${diag.apiOverheadMs}`,
+    `total;dur=${diag.totalMs}`,
+  ];
+  return parts.join(', ');
 }
 
 /**
@@ -184,15 +364,11 @@ export function looksLikeValidMp3(bytes: Uint8Array): boolean {
   return false;
 }
 
-function isAudioContentType(contentType: string | null): boolean {
-  if (!contentType) return false;
-  const normalized = contentType.toLowerCase();
-  return (
-    normalized.includes('audio/mpeg') ||
-    normalized.includes('audio/mp3') ||
-    normalized.includes('audio/') ||
-    normalized.includes('application/octet-stream')
-  );
+function getHeaderString(headers: IncomingMessage['headers'], name: string): string | null {
+  const value = headers[name.toLowerCase()];
+  if (typeof value === 'string') return value;
+  if (Array.isArray(value) && value.length > 0) return value[0] ?? null;
+  return null;
 }
 
 function sanitizeUpstreamMessage(rawText: string): string | undefined {
@@ -207,23 +383,26 @@ function sanitizeUpstreamMessage(rawText: string): string | undefined {
   } catch {
     // Texto simples
   }
-  // Evita retornar HTML bruto de páginas de erro
   if (trimmed.startsWith('<!') || trimmed.startsWith('<html')) {
     return undefined;
   }
   return trimmed.slice(0, 260);
 }
 
-async function mapUpstreamErrorResponse(response: Response): Promise<FishAudioError> {
+async function mapUpstreamStreamError(
+  statusCode: number,
+  stream: IncomingMessage
+): Promise<FishAudioError> {
   let rawDetail = '';
   try {
-    rawDetail = await response.text();
+    const buf = await readStreamToBuffer(stream);
+    rawDetail = buf.toString('utf8');
   } catch {
     rawDetail = '';
   }
   const detail = sanitizeUpstreamMessage(rawDetail);
 
-  switch (response.status) {
+  switch (statusCode) {
     case 400:
       return new FishAudioError(
         400,
@@ -260,24 +439,24 @@ async function mapUpstreamErrorResponse(response: Response): Promise<FishAudioEr
         detail
       );
     default:
-      if (response.status >= 500) {
+      if (statusCode >= 500) {
         return new FishAudioError(
           502,
           'FISH_UPSTREAM_ERROR',
-          `O modelo gratuito Fish Audio (s3-pro-free) retornou um erro interno (HTTP ${response.status}). Nenhum fallback pago foi utilizado.`,
+          `O modelo gratuito Fish Audio (s3-pro-free) retornou um erro interno (HTTP ${statusCode}). Nenhum fallback pago foi utilizado.`,
           detail
         );
       }
       return new FishAudioError(
-        response.status >= 400 && response.status < 600 ? response.status : 502,
+        statusCode >= 400 && statusCode < 600 ? statusCode : 502,
         'FISH_HTTP_ERROR',
-        `Erro inesperado na comunicação com a Fish Audio (HTTP ${response.status}).`,
+        `Erro inesperado na comunicação com a Fish Audio (HTTP ${statusCode}).`,
         detail
       );
   }
 }
 
-function buildFishRequestPayload(input: ValidatedSynthesisInput): Record<string, unknown> {
+function buildFishRequestPayload(input: ValidatedSynthesisInput): string {
   const payload: Record<string, unknown> = {
     text: input.text,
     reference_id: input.reference_id,
@@ -292,79 +471,64 @@ function buildFishRequestPayload(input: ValidatedSynthesisInput): Record<string,
     };
   }
 
-  return payload;
+  return JSON.stringify(payload);
 }
 
-async function performFishFetch(
-  input: ValidatedSynthesisInput,
-  externalSignal?: AbortSignal
-): Promise<{ response: Response; clear: () => void }> {
-  const apiKey = getFishApiKeyOrThrow();
-  const timeoutMs = getTimeoutMs();
-  const controller = new AbortController();
-
-  const onExternalAbort = () => controller.abort();
-  if (externalSignal) {
-    if (externalSignal.aborted) {
-      controller.abort();
-    } else {
-      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+function mapTransportError(err: unknown, mode: 'standard' | 'stream'): FishAudioError {
+  if (err instanceof FishAudioError) return err;
+  if (err instanceof FishHttpTransportError) {
+    if (err.kind === 'timeout') {
+      return new FishAudioError(
+        504,
+        'FISH_TIMEOUT',
+        mode === 'stream'
+          ? 'Tempo limite excedido ao iniciar o streaming de áudio na Fish Audio.'
+          : 'Tempo limite excedido ao aguardar resposta da API da Fish Audio (s3-pro-free). Tente novamente com um texto menor ou aguarde alguns segundos.'
+      );
+    }
+    if (err.kind === 'aborted') {
+      return new FishAudioError(499, 'CLIENT_ABORTED', 'Solicitação de síntese cancelada pelo cliente.');
     }
   }
+  return new FishAudioError(
+    502,
+    'FISH_CONNECTION_FAILED',
+    'Falha de conexão ao comunicar com a API da Fish Audio. Verifique a conectividade de rede do servidor.'
+  );
+}
 
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const clear = () => {
-    clearTimeout(timer);
-    if (externalSignal) {
-      externalSignal.removeEventListener('abort', onExternalAbort);
-    }
-  };
+async function fetchFishAudioBufferDirect(
+  input: ValidatedSynthesisInput,
+  signal?: AbortSignal
+): Promise<{ audioBuffer: Buffer; contentType: string; timings: HttpPhaseTimings }> {
+  const apiKey = getFishApiKeyOrThrow();
+  const timeoutMs = getTimeoutMs();
 
+  let res;
   try {
-    const response = await fetch(FISH_AUDIO_TTS_ENDPOINT, {
+    res = await requestFishHttps(FISH_AUDIO_TTS_ENDPOINT, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
         model: LOCKED_FISH_MODEL,
       },
-      body: JSON.stringify(buildFishRequestPayload(input)),
-      signal: controller.signal,
+      body: buildFishRequestPayload(input),
+      timeoutMs,
+      signal,
     });
-
-    return { response, clear };
-  } catch (err: unknown) {
-    clear();
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new FishAudioError(
-        504,
-        'FISH_TIMEOUT',
-        'Tempo limite excedido ao aguardar resposta da API da Fish Audio (s3-pro-free). Tente novamente com um texto menor ou aguarde alguns segundos.'
-      );
-    }
-    throw new FishAudioError(
-      502,
-      'FISH_CONNECTION_FAILED',
-      'Falha de conexão ao comunicar com a API da Fish Audio. Verifique a conectividade de rede do servidor.'
-    );
+  } catch (err) {
+    throw mapTransportError(err, 'standard');
   }
-}
-
-/**
- * Executa síntese padrão via Fish Audio (s3-pro-free) e retorna buffer MP3 validado.
- */
-export async function synthesizeWithFishAudio(
-  input: ValidatedSynthesisInput
-): Promise<{ audioBuffer: Buffer; contentType: string }> {
-  const { response, clear } = await performFishFetch(input);
 
   try {
-    if (!response.ok) {
-      throw await mapUpstreamErrorResponse(response);
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw await mapUpstreamStreamError(res.statusCode, res.stream);
     }
 
-    const contentType = response.headers.get('content-type');
+    const contentType = getHeaderString(res.headers, 'content-type');
     if (contentType && (contentType.includes('application/json') || contentType.includes('text/'))) {
+      res.stream.resume();
       throw new FishAudioError(
         502,
         'UNEXPECTED_CONTENT_TYPE',
@@ -373,8 +537,14 @@ export async function synthesizeWithFishAudio(
       );
     }
 
-    const arrayBuffer = await response.arrayBuffer();
-    const audioBuffer = Buffer.from(arrayBuffer);
+    let audioBuffer: Buffer;
+    try {
+      audioBuffer = await readStreamToBuffer(res.stream, () => res.markFirstByte());
+    } catch (err) {
+      throw mapTransportError(err, 'standard');
+    }
+
+    const completedTimings = res.markCompleted();
 
     if (audioBuffer.byteLength === 0) {
       throw new FishAudioError(
@@ -394,38 +564,210 @@ export async function synthesizeWithFishAudio(
 
     return {
       audioBuffer,
-      contentType: isAudioContentType(contentType) ? 'audio/mpeg' : 'audio/mpeg',
+      contentType: 'audio/mpeg',
+      timings: completedTimings,
     };
   } finally {
-    clear();
+    res.cleanup();
   }
 }
 
 /**
- * Executa síntese em modo streaming via Fish Audio (s3-pro-free), validando cabeçalhos e
- * os primeiros bytes antes de encaminhar os blocos MP3 ao cliente.
+ * Executa síntese padrão via Fish Audio (s3-pro-free) utilizando pool Keep-Alive persistente,
+ * cache LRU seguro por hash exato dos parâmetros e deduplicação de chamadas idênticas em andamento.
+ */
+export async function synthesizeWithFishAudio(
+  input: ValidatedSynthesisInput,
+  requestStartMs = performance.now(),
+  signal?: AbortSignal
+): Promise<{
+  audioBuffer: Buffer;
+  contentType: string;
+  cacheStatus: SynthesisCacheStatus;
+  diagnostics: SynthesisDiagnostics;
+}> {
+  const startedAt = new Date().toISOString();
+  const cacheKey = buildSynthesisCacheKey(input);
+  const cached = getCachedSynthesis(cacheKey);
+
+  if (cached) {
+    const totalMs = roundMs(performance.now() - requestStartMs);
+    return {
+      audioBuffer: cached.audioBuffer,
+      contentType: cached.contentType,
+      cacheStatus: 'HIT',
+      diagnostics: {
+        startedAt,
+        mode: 'standard',
+        model: LOCKED_FISH_MODEL,
+        cache: 'HIT',
+        socketReused: true,
+        dnsMs: 0,
+        tcpMs: 0,
+        tlsMs: 0,
+        connectMs: 0,
+        ttfbMs: 0,
+        firstByteMs: 0,
+        transferMs: 0,
+        fishTotalMs: 0,
+        apiOverheadMs: totalMs,
+        totalMs,
+        sizeBytes: cached.sizeBytes,
+        textLength: input.text.length,
+        referenceId: input.reference_id,
+      },
+    };
+  }
+
+  const existingInFlight = inFlightSyntheses.get(cacheKey);
+  if (existingInFlight) {
+    const result = await existingInFlight.promise;
+    const totalMs = roundMs(performance.now() - requestStartMs);
+    return {
+      audioBuffer: result.audioBuffer,
+      contentType: result.contentType,
+      cacheStatus: 'COALESCED',
+      diagnostics: {
+        startedAt,
+        mode: 'standard',
+        model: LOCKED_FISH_MODEL,
+        cache: 'COALESCED',
+        socketReused: result.timings.socketReused,
+        dnsMs: result.timings.dnsMs,
+        tcpMs: result.timings.tcpMs,
+        tlsMs: result.timings.tlsMs,
+        connectMs: result.timings.connectMs,
+        ttfbMs: result.timings.ttfbMs,
+        firstByteMs: result.timings.firstByteMs,
+        transferMs: result.timings.transferMs,
+        fishTotalMs: result.timings.fishTotalMs,
+        apiOverheadMs: roundMs(Math.max(0, totalMs - result.timings.fishTotalMs)),
+        totalMs,
+        sizeBytes: result.audioBuffer.byteLength,
+        textLength: input.text.length,
+        referenceId: input.reference_id,
+      },
+    };
+  }
+
+  const promise = fetchFishAudioBufferDirect(input, signal);
+  inFlightSyntheses.set(cacheKey, { promise });
+
+  try {
+    const result = await promise;
+    storeCachedSynthesis(cacheKey, result.audioBuffer, result.contentType);
+    const totalMs = roundMs(performance.now() - requestStartMs);
+
+    return {
+      audioBuffer: result.audioBuffer,
+      contentType: result.contentType,
+      cacheStatus: 'MISS',
+      diagnostics: {
+        startedAt: result.timings.startedAt,
+        mode: 'standard',
+        model: LOCKED_FISH_MODEL,
+        cache: 'MISS',
+        socketReused: result.timings.socketReused,
+        dnsMs: result.timings.dnsMs,
+        tcpMs: result.timings.tcpMs,
+        tlsMs: result.timings.tlsMs,
+        connectMs: result.timings.connectMs,
+        ttfbMs: result.timings.ttfbMs,
+        firstByteMs: result.timings.firstByteMs,
+        transferMs: result.timings.transferMs,
+        fishTotalMs: result.timings.fishTotalMs,
+        apiOverheadMs: roundMs(Math.max(0, totalMs - result.timings.fishTotalMs)),
+        totalMs,
+        sizeBytes: result.audioBuffer.byteLength,
+        textLength: input.text.length,
+        referenceId: input.reference_id,
+      },
+    };
+  } finally {
+    inFlightSyntheses.delete(cacheKey);
+  }
+}
+
+export interface FishAudioStreamSession {
+  cacheStatus: 'HIT' | 'MISS';
+  cacheKey: string;
+  firstChunk: Buffer;
+  stream: IncomingMessage | null;
+  timings: HttpPhaseTimings;
+  markCompleted: () => HttpPhaseTimings;
+  cleanup: () => void;
+}
+
+/**
+ * Abre um fluxo progressivo real da Fish Audio (s3-pro-free) utilizando o pool Keep-Alive.
+ * Valida os primeiros >= 64 bytes como cabeçalho MP3 válido e devolve imediatamente o
+ * IncomingMessage nativo para encaminhamento chunk-a-chunk sem buffering extra.
  */
 export async function openFishAudioStream(
   input: ValidatedSynthesisInput,
   abortSignal?: AbortSignal
-): Promise<{
-  firstChunk: Uint8Array;
-  reader: ReadableStreamDefaultReader<Uint8Array>;
-  clear: () => void;
-}> {
-  const { response, clear } = await performFishFetch(input, abortSignal);
+): Promise<FishAudioStreamSession> {
+  const cacheKey = buildSynthesisCacheKey(input);
+  const cached = getCachedSynthesis(cacheKey);
 
-  if (!response.ok) {
+  if (cached) {
+    const now = performance.now();
+    const zeroTimings: HttpPhaseTimings = {
+      startedAt: new Date().toISOString(),
+      startMs: now,
+      socketReused: true,
+      dnsMs: 0,
+      tcpMs: 0,
+      tlsMs: 0,
+      connectMs: 0,
+      ttfbMs: 0,
+      firstByteMs: 0,
+      transferMs: 0,
+      fishTotalMs: 0,
+    };
+    return {
+      cacheStatus: 'HIT',
+      cacheKey,
+      firstChunk: cached.audioBuffer,
+      stream: null,
+      timings: zeroTimings,
+      markCompleted: () => zeroTimings,
+      cleanup: () => {},
+    };
+  }
+
+  const apiKey = getFishApiKeyOrThrow();
+  const timeoutMs = getTimeoutMs();
+
+  let res;
+  try {
+    res = await requestFishHttps(FISH_AUDIO_TTS_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+        model: LOCKED_FISH_MODEL,
+      },
+      body: buildFishRequestPayload(input),
+      timeoutMs,
+      signal: abortSignal,
+    });
+  } catch (err) {
+    throw mapTransportError(err, 'stream');
+  }
+
+  if (res.statusCode < 200 || res.statusCode >= 300) {
     try {
-      throw await mapUpstreamErrorResponse(response);
+      throw await mapUpstreamStreamError(res.statusCode, res.stream);
     } finally {
-      clear();
+      res.cleanup();
     }
   }
 
-  const contentType = response.headers.get('content-type');
+  const contentType = getHeaderString(res.headers, 'content-type');
   if (contentType && (contentType.includes('application/json') || contentType.includes('text/'))) {
-    clear();
+    res.stream.resume();
+    res.cleanup();
     throw new FishAudioError(
       502,
       'UNEXPECTED_CONTENT_TYPE',
@@ -434,47 +776,57 @@ export async function openFishAudioStream(
     );
   }
 
-  if (!response.body) {
-    clear();
-    throw new FishAudioError(
-      502,
-      'EMPTY_AUDIO_RESPONSE',
-      'A resposta em streaming da Fish Audio veio sem corpo de áudio.'
-    );
-  }
+  // Aguarda os primeiros >= 64 bytes para validar a assinatura MP3 antes de emitir HTTP 200 audio/mpeg
+  const firstChunk = await new Promise<Buffer>((resolve, reject) => {
+    const initialChunks: Buffer[] = [];
+    let initialLength = 0;
 
-  const reader = response.body.getReader();
-  const initialChunks: Uint8Array[] = [];
-  let initialLength = 0;
+    const cleanupListeners = () => {
+      res.stream.off('data', onData);
+      res.stream.off('end', onEnd);
+      res.stream.off('error', onError);
+    };
 
-  try {
-    // Acumula pelo menos 64 bytes iniciais para validar assinatura MP3 antes de enviar 200 audio/mpeg
-    while (initialLength < 64) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) {
-        initialChunks.push(value);
-        initialLength += value.byteLength;
+    const onData = (chunk: Buffer | Uint8Array) => {
+      const buf = Buffer.isBuffer(chunk)
+        ? chunk
+        : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      if (buf.byteLength === 0) return;
+      res.markFirstByte();
+      initialChunks.push(buf);
+      initialLength += buf.byteLength;
+
+      if (initialLength >= 64) {
+        res.stream.pause();
+        cleanupListeners();
+        resolve(initialChunks.length === 1 ? initialChunks[0] : Buffer.concat(initialChunks, initialLength));
       }
-    }
-  } catch (err: unknown) {
-    clear();
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new FishAudioError(
-        504,
-        'FISH_TIMEOUT',
-        'Tempo limite excedido ao iniciar o streaming de áudio na Fish Audio.'
-      );
-    }
-    throw new FishAudioError(
-      502,
-      'FISH_STREAM_FAILED',
-      'Falha ao ler os blocos iniciais do fluxo de áudio da Fish Audio.'
-    );
-  }
+    };
 
-  if (initialLength === 0) {
-    clear();
+    const onEnd = () => {
+      cleanupListeners();
+      if (initialLength === 0) {
+        resolve(Buffer.alloc(0));
+      } else {
+        resolve(initialChunks.length === 1 ? initialChunks[0] : Buffer.concat(initialChunks, initialLength));
+      }
+    };
+
+    const onError = (err: Error) => {
+      cleanupListeners();
+      reject(err);
+    };
+
+    res.stream.on('data', onData);
+    res.stream.once('end', onEnd);
+    res.stream.once('error', onError);
+  }).catch((err: unknown) => {
+    res.cleanup();
+    throw mapTransportError(err, 'stream');
+  });
+
+  if (firstChunk.byteLength === 0) {
+    res.cleanup();
     throw new FishAudioError(
       502,
       'EMPTY_AUDIO_RESPONSE',
@@ -482,14 +834,9 @@ export async function openFishAudioStream(
     );
   }
 
-  const firstChunk = Buffer.concat(initialChunks);
   if (!looksLikeValidMp3(firstChunk)) {
-    clear();
-    try {
-      await reader.cancel();
-    } catch {
-      // ignora cancelamento
-    }
+    res.stream.destroy();
+    res.cleanup();
     throw new FishAudioError(
       502,
       'INVALID_AUDIO_FORMAT',
@@ -497,5 +844,13 @@ export async function openFishAudioStream(
     );
   }
 
-  return { firstChunk, reader, clear };
+  return {
+    cacheStatus: 'MISS',
+    cacheKey,
+    firstChunk,
+    stream: res.stream,
+    timings: res.timings,
+    markCompleted: res.markCompleted,
+    cleanup: res.cleanup,
+  };
 }

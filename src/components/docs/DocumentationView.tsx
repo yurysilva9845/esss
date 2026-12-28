@@ -1,9 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ExternalLink, Loader2, Search } from 'lucide-react';
+import { Check, Copy, ExternalLink, FileText, Loader2, Search } from 'lucide-react';
 import { fetchAvailableLanguages } from '../../services/api';
-import type { LanguageOption, PublicConfig } from '../../types/voxai';
+import type { LanguageOption, PublicConfig, TtsProvider } from '../../types/voxai';
 import { ApiPlayground } from './ApiPlayground';
 import { CodeBlock } from './CodeBlock';
+import {
+  PUBLIC_API_ROUTES,
+  buildAllRoutesText,
+  buildFullDocumentationMarkdown,
+  copyToClipboard,
+} from './copyUtils';
 
 interface DocumentationViewProps {
   config: PublicConfig | null;
@@ -16,40 +22,95 @@ interface DocSection {
 }
 
 const DOC_SECTIONS: DocSection[] = [
-  { id: 'introducao', title: '1. Introdução', keywords: 'visao geral base url modelo s3-pro-free sem autenticacao' },
-  { id: 'busca-vozes', title: '2. Busca de vozes', keywords: 'get api voices search language page page_size gender tags sort_by paginacao' },
-  { id: 'geracao-voz', title: '3. Geração de voz', keywords: 'post api synthesize text voice_id mp3 streaming limite caracteres' },
-  { id: 'download-mp3', title: '4. Download de áudio MP3', keywords: 'blob fetch python requests curl powershell baixar mp3' },
-  { id: 'amostras', title: '5. Reprodução de amostras', keywords: 'sample_audio_url html audio preview demonstracao' },
-  { id: 'idiomas', title: '6. Idiomas disponíveis', keywords: 'pt en es fr de it ru ja zh ko idiomas filtro dinamico' },
-  { id: 'endpoints-http', title: '7. Endpoints e códigos HTTP', keywords: '200 400 404 422 429 500 502 504 tabela erros' },
-  { id: 'exemplos-praticos', title: '8. Exemplos práticos', keywords: 'html react javascript python php nodejs integracao' },
-  { id: 'experimentar', title: '9. Experimentar API', keywords: 'testador interativo playground testar endpoint' },
+  {
+    id: 'introducao',
+    title: '1. Introdução',
+    keywords: 'visao geral base url fish audio freetts speechify simba s3-pro-free sem autenticacao',
+  },
+  {
+    id: 'provedores-modelos',
+    title: '2. Provedores e modelos',
+    keywords: 'get api models provider fish_audio freetts speechify simba-3.5 simba-3.2 simba-3.0 s3-pro-free escolher modelo',
+  },
+  {
+    id: 'busca-vozes',
+    title: '3. Busca de vozes',
+    keywords: 'get api voices provider model free_only search language page page_size gender tags sort_by paginacao',
+  },
+  {
+    id: 'geracao-voz',
+    title: '4. Geração de voz e parâmetros',
+    keywords: 'post api synthesize stream provider speechify_model text voice_id mp3 wav ogg aac rate pitch ssml streaming',
+  },
+  {
+    id: 'download-mp3',
+    title: '5. Download de áudio e SRT',
+    keywords: 'blob fetch python requests curl powershell baixar mp3 wav ogg aac srt legendas freetts',
+  },
+  {
+    id: 'amostras',
+    title: '6. Reprodução de amostras',
+    keywords: 'sample_audio_url html audio preview demonstracao speechify fish freetts',
+  },
+  {
+    id: 'idiomas',
+    title: '7. Idiomas disponíveis',
+    keywords: 'get api voices languages provider pt en es fr de it ru ja zh ko idiomas filtro dinamico',
+  },
+  {
+    id: 'endpoints-http',
+    title: '8. Endpoints e códigos HTTP',
+    keywords: '200 400 404 422 429 500 502 504 tabela erros rotas models voices synthesize stream history srt',
+  },
+  {
+    id: 'exemplos-praticos',
+    title: '9. Exemplos práticos',
+    keywords: 'html react javascript python php nodejs integracao provider modelo',
+  },
+  {
+    id: 'experimentar',
+    title: '10. Experimentar API',
+    keywords: 'testador interativo playground testar endpoint provider modelo',
+  },
 ];
 
 type DownloadLang = 'javascript' | 'python' | 'curl' | 'powershell';
 type IntegrationLang = 'html' | 'react' | 'javascript' | 'python' | 'php' | 'nodejs';
+type SynthProviderTab = 'fish_audio' | 'speechify' | 'freetts';
 
 export function DocumentationView({ config }: DocumentationViewProps) {
   const [docSearch, setDocSearch] = useState('');
+  const [synthTab, setSynthTab] = useState<SynthProviderTab>('speechify');
   const [downloadTab, setDownloadTab] = useState<DownloadLang>('javascript');
   const [integrationTab, setIntegrationTab] = useState<IntegrationLang>('javascript');
+  const [langProvider, setLangProvider] = useState<TtsProvider>('speechify');
   const [languages, setLanguages] = useState<LanguageOption[]>([]);
   const [loadingLangs, setLoadingLangs] = useState(true);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const baseUrl =
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
   const apiVersion = config?.version ?? '2.0.0';
-  const maxChars = config?.maxTextLength ?? 5000;
+
+  const triggerCopy = async (key: string, content: string) => {
+    const ok = await copyToClipboard(content);
+    if (ok) {
+      setCopiedKey(key);
+      window.setTimeout(() => {
+        setCopiedKey((prev) => (prev === key ? null : prev));
+      }, 1800);
+    }
+  };
 
   useEffect(() => {
     let active = true;
-    fetchAvailableLanguages()
+    setLoadingLangs(true);
+    fetchAvailableLanguages(langProvider)
       .then((res) => {
         if (active) setLanguages(res.languages);
       })
       .catch(() => {
-        // mantém vazio caso o servidor não responda
+        if (active) setLanguages([]);
       })
       .finally(() => {
         if (active) setLoadingLangs(false);
@@ -57,7 +118,7 @@ export function DocumentationView({ config }: DocumentationViewProps) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [langProvider]);
 
   const visibleSections = useMemo(() => {
     const q = docSearch.trim().toLowerCase();
@@ -69,52 +130,182 @@ export function DocumentationView({ config }: DocumentationViewProps) {
 
   const isSectionVisible = (id: string) => visibleSections.some((s) => s.id === id);
 
+  const modelsResponseExample = `{
+  "default_provider": "fish_audio",
+  "default_model": "s3-pro-free",
+  "providers": [
+    {
+      "id": "fish_audio",
+      "name": "Fish Audio — S3 Pro Free",
+      "default_model": "s3-pro-free",
+      "models": ["s3-pro-free"],
+      "configured": true
+    },
+    {
+      "id": "freetts",
+      "name": "FreeTTS API — Vozes Neurais",
+      "default_model": "freetts-neural",
+      "models": ["freetts-neural"],
+      "configured": false
+    },
+    {
+      "id": "speechify",
+      "name": "Speechify API — Simba",
+      "default_model": "simba-3.5",
+      "models": ["simba-3.5", "simba-3.2", "simba-3.0"],
+      "configured": false
+    }
+  ],
+  "models": [
+    {
+      "id": "simba-3.5",
+      "provider": "speechify",
+      "name": "Speechify — Simba 3.5 (Recomendado)",
+      "formats": ["mp3", "wav", "ogg", "aac"],
+      "max_text_length": 20000,
+      "supports_streaming": true,
+      "supports_ssml": true,
+      "default_voice_id": "fabio-agent"
+    }
+  ],
+  "total": 5
+}`;
+
   const voiceResponseExample = `{
   "items": [
     {
-      "id": "5661bf8cb97740fcb10d2f756abf7779",
-      "voice_id": "5661bf8cb97740fcb10d2f756abf7779",
-      "reference_id": "5661bf8cb97740fcb10d2f756abf7779",
-      "name": "Isabela",
-      "description": "A young female voice speaking Brazilian Portuguese.",
-      "avatar": "https://public-platform.r2.fish.audio/coverimage/5661bf8cb97740fcb10d2f756abf7779",
+      "id": "speechify-fabio-agent",
+      "voice_id": "fabio-agent",
+      "reference_id": "fabio-agent",
+      "name": "Fábio",
+      "description": "Voz oficial Speechify em Português (Brasil) compatível com Simba 3.5 e 3.0.",
       "languages": ["pt"],
-      "gender": "female",
-      "tags": ["female", "young", "soft", "Brazilian", "Portuguese"],
-      "author": {
-        "id": "author_id",
-        "name": "Criador",
-        "avatar": "https://public-platform.r2.fish.audio/avatars/author_id"
-      },
-      "like_count": 1420,
-      "task_count": 98500,
-      "sample_audio_url": "https://platform.r2.fish.audio/task/exemplo.mp3",
-      "sample_text": "Olá, esta é uma demonstração da voz.",
-      "source": "fish_audio"
+      "gender": "male",
+      "tags": ["pt-BR", "simba-3.5", "simba-3.0", "staff-pick"],
+      "speechifyModels": ["simba-3.5", "simba-3.0"],
+      "sample_audio_url": "https://docs.speechify.ai/voices/fabio-agent.mp3",
+      "source": "speechify"
     }
   ],
   "pagination": {
     "page": 1,
     "page_size": 20,
-    "returned": 20,
-    "total": 1000,
-    "total_is_exact": false,
-    "has_more": true
+    "returned": 10,
+    "total": 10,
+    "total_is_exact": true,
+    "has_more": false
   }
 }`;
 
+  const synthExamples: Record<
+    SynthProviderTab,
+    { title: string; subtitle: string; standardJson: string; streamCurl: string }
+  > = {
+    speechify: {
+      title: 'Speechify API (Simba 3.5, 3.2 e 3.0)',
+      subtitle:
+        'Escolha o modelo em "speechify_model" (simba-3.5 para 48 idiomas, simba-3.2 para inglês ou simba-3.0 para 6 idiomas), formato (mp3, wav, ogg, aac), idioma opcional e SSML (<speak>...</speak>).',
+      standardJson: `{
+  "provider": "speechify",
+  "speechify_model": "simba-3.5",
+  "text": "<speak>Olá! <break time=\\"500ms\\"/> Esta narração usa o modelo Simba 3.5 da Speechify.</speak>",
+  "voice_id": "fabio-agent",
+  "language": "pt-BR",
+  "audio_format": "mp3",
+  "mp3_bitrate": 128,
+  "speed": 1.0,
+  "saveToHistory": true
+}`,
+      streamCurl: `# Streaming real com Speechify Simba 3.5 (MP3, OGG ou AAC)
+curl -X POST "${baseUrl}/api/synthesize/stream" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "provider": "speechify",
+    "speechify_model": "simba-3.5",
+    "voice_id": "fabio-agent",
+    "language": "pt-BR",
+    "audio_format": "mp3",
+    "text": "Streaming progressivo em tempo real com Speechify Simba 3.5."
+  }' \\
+  --output speechify-stream.mp3`,
+    },
+    fish_audio: {
+      title: 'Fish Audio (S3 Pro Free)',
+      subtitle:
+        'Provedor padrão (pode omitir "provider"). Modelo fixado no servidor em s3-pro-free, com suporte a tags emocionais inline como [excited], [whispering], [laughing] e [break].',
+      standardJson: `{
+  "provider": "fish_audio",
+  "text": "[excited] Olá! Esta demonstração utiliza o modelo gratuito s3-pro-free da Fish Audio.",
+  "voice_id": "933563129e564b19a115bedd57b7406a",
+  "speed": 1.0,
+  "mp3_bitrate": 128,
+  "saveToHistory": true
+}`,
+      streamCurl: `# Streaming real com Fish Audio (s3-pro-free)
+curl -X POST "${baseUrl}/api/synthesize/stream" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "provider": "fish_audio",
+    "voice_id": "933563129e564b19a115bedd57b7406a",
+    "text": "[excited] Áudio em streaming contínuo com Fish Audio S3 Pro Free!"
+  }' \\
+  --output fish-stream.mp3`,
+    },
+    freetts: {
+      title: 'FreeTTS API (2.489+ Vozes Neurais + SRT)',
+      subtitle:
+        'Permite escolher formato (mp3, mp3-hd, wav, ogg), velocidade percentual (rate), ajuste de tom (pitch) e baixar legendas SRT sincronizadas via cabeçalho X-VoxAI-Srt-Url.',
+      standardJson: `{
+  "provider": "freetts",
+  "text": "Olá! Esta narração usa a FreeTTS API com controle de velocidade e tom.",
+  "voice_id": "pt-BR-FranciscaNeural",
+  "output_format": "mp3",
+  "rate": "+0%",
+  "pitch": "+0Hz",
+  "saveToHistory": true
+}`,
+      streamCurl: `# Síntese na FreeTTS API + leitura do cabeçalho de legendas SRT
+curl -i -X POST "${baseUrl}/api/synthesize" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "provider": "freetts",
+    "voice_id": "pt-BR-FranciscaNeural",
+    "output_format": "mp3",
+    "rate": "+10%",
+    "pitch": "+2Hz",
+    "text": "Olá! Este áudio também gera legendas SRT sincronizadas."
+  }' \\
+  --output freetts-audio.mp3`,
+    },
+  };
+
   const downloadExamples: Record<DownloadLang, { title: string; lang: string; code: string }> = {
     javascript: {
-      title: 'JavaScript (Fetch + Blob + Download MP3)',
+      title: 'JavaScript (escolher provedor/modelo + baixar áudio)',
       lang: 'javascript',
-      code: `async function gerarEBaixarMp3(texto, voiceId) {
+      code: `async function gerarEBaixarAudio({
+  provider = 'speechify',
+  model = 'simba-3.5',
+  voiceId = 'fabio-agent',
+  text,
+  format = 'mp3',
+}) {
+  const payload = {
+    provider,
+    text,
+    voice_id: voiceId,
+    ...(provider === 'speechify'
+      ? { speechify_model: model, audio_format: format, language: 'pt-BR' }
+      : {}),
+    ...(provider === 'freetts'
+      ? { output_format: format, rate: '+0%', pitch: '+0Hz' }
+      : {}),
+  };
+
   const response = await fetch('${baseUrl}/api/synthesize', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      text: texto,
-      voice_id: voiceId
-    })
+    body: JSON.stringify(payload),
   });
 
   if (!response.ok) {
@@ -122,57 +313,104 @@ export function DocumentationView({ config }: DocumentationViewProps) {
     throw new Error(erro.error || 'Falha ao gerar áudio');
   }
 
+  // Cabeçalhos informativos retornados pelo servidor
+  const usedModel = response.headers.get('X-VoxAI-Model');
+  const srtUrl = response.headers.get('X-VoxAI-Srt-Url'); // preenchido na FreeTTS
+  console.log('Modelo usado:', usedModel, 'SRT:', srtUrl);
+
   const blob = await response.blob();
   const url = URL.createObjectURL(blob);
-
   const link = document.createElement('a');
   link.href = url;
-  link.download = 'voxai-audio.mp3';
+  link.download = \`voxai-\${provider}.\${format === 'mp3-hd' ? 'mp3' : format}\`;
   document.body.appendChild(link);
   link.click();
   link.remove();
-
   URL.revokeObjectURL(url);
 }
 
-gerarEBaixarMp3('Olá! Esta é uma demonstração da API.', '933563129e564b19a115bedd57b7406a');`,
+gerarEBaixarAudio({
+  provider: 'speechify',
+  model: 'simba-3.5',
+  voiceId: 'fabio-agent',
+  text: 'Olá! Áudio gerado escolhendo provedor e modelo.',
+});`,
     },
     python: {
-      title: 'Python (requests)',
+      title: 'Python (requests — escolhendo provedor, modelo e formato)',
       lang: 'python',
       code: `import requests
 
-url = "${baseUrl}/api/synthesize"
+BASE = "${baseUrl}"
+
+# Exemplo com Speechify Simba 3.5 (altere provider para "fish_audio" ou "freetts")
 payload = {
-    "text": "Olá! Esta é uma demonstração da API.",
-    "voice_id": "933563129e564b19a115bedd57b7406a"
+    "provider": "speechify",
+    "speechify_model": "simba-3.5",
+    "voice_id": "fabio-agent",
+    "language": "pt-BR",
+    "audio_format": "mp3",
+    "text": "Olá! Esta é uma demonstração escolhendo o modelo pela API.",
 }
 
-response = requests.post(url, json=payload, timeout=60)
+response = requests.post(f"{BASE}/api/synthesize", json=payload, timeout=60)
 response.raise_for_status()
 
 with open("voxai-audio.mp3", "wb") as arquivo:
     arquivo.write(response.content)
 
-print("Áudio salvo com sucesso em voxai-audio.mp3")`,
+print("Provedor:", response.headers.get("X-VoxAI-Provider"))
+print("Modelo:", response.headers.get("X-VoxAI-Model"))
+
+# Se usar provider="freetts", você também pode baixar as legendas SRT:
+srt_url = response.headers.get("X-VoxAI-Srt-Url")
+if srt_url:
+    srt_resp = requests.get(f"{BASE}{srt_url}", timeout=30)
+    with open("voxai-legendas.srt", "w", encoding="utf-8") as f:
+        f.write(srt_resp.text)`,
     },
     curl: {
-      title: 'cURL',
+      title: 'cURL (Speechify, Fish Audio, FreeTTS e legendas SRT)',
       lang: 'bash',
-      code: `curl -X POST "${baseUrl}/api/synthesize" \\
+      code: `# 1. Listar todos os modelos e provedores disponíveis
+curl "${baseUrl}/api/models"
+
+# 2. Gerar áudio com Speechify Simba 3.5 em MP3
+curl -X POST "${baseUrl}/api/synthesize" \\
   -H "Content-Type: application/json" \\
   -d '{
-    "text": "Olá! Esta é uma demonstração da API.",
-    "voice_id": "933563129e564b19a115bedd57b7406a"
+    "provider": "speechify",
+    "speechify_model": "simba-3.5",
+    "voice_id": "fabio-agent",
+    "language": "pt-BR",
+    "audio_format": "mp3",
+    "text": "Olá! Áudio sintetizado com Speechify Simba 3.5."
   }' \\
-  --output voxai-audio.mp3`,
+  --output speechify-simba35.mp3
+
+# 3. Gerar áudio com Fish Audio (s3-pro-free)
+curl -X POST "${baseUrl}/api/synthesize" \\
+  -H "Content-Type: application/json" \\
+  -d '{
+    "provider": "fish_audio",
+    "voice_id": "933563129e564b19a115bedd57b7406a",
+    "text": "Olá! Áudio sintetizado com Fish Audio S3 Pro Free."
+  }' \\
+  --output fish-s3pro.mp3
+
+# 4. Baixar legendas SRT de uma síntese FreeTTS (usando fileId do header X-VoxAI-File-Id)
+curl "${baseUrl}/api/freetts/srt/SEU_FILE_ID" --output legendas.srt`,
     },
     powershell: {
       title: 'PowerShell',
       lang: 'powershell',
       code: `$body = @{
-  text = "Olá! Esta é uma demonstração da API."
-  voice_id = "933563129e564b19a115bedd57b7406a"
+  provider = "speechify"
+  speechify_model = "simba-3.5"
+  voice_id = "fabio-agent"
+  language = "pt-BR"
+  audio_format = "mp3"
+  text = "Olá! Demonstração em PowerShell escolhendo o modelo Simba 3.5."
 } | ConvertTo-Json
 
 Invoke-WebRequest \`
@@ -186,25 +424,42 @@ Invoke-WebRequest \`
 
   const integrationExamples: Record<IntegrationLang, { title: string; lang: string; code: string }> = {
     html: {
-      title: 'Site HTML completo',
+      title: 'Site HTML com seletor de provedor e modelo',
       lang: 'html',
       code: `<!doctype html>
 <html lang="pt-BR">
   <body>
+    <select id="provedor">
+      <option value="fish_audio">Fish Audio (s3-pro-free)</option>
+      <option value="speechify">Speechify (simba-3.5)</option>
+      <option value="freetts">FreeTTS API (Vozes Neurais)</option>
+    </select>
     <textarea id="texto" rows="4">Olá! Áudio gerado via VoxAI Studio API.</textarea>
     <button id="gerar">Gerar e Ouvir</button>
     <audio id="player" controls></audio>
 
     <script>
+      const VOZ_PADRAO = {
+        fish_audio: '933563129e564b19a115bedd57b7406a',
+        speechify: 'fabio-agent',
+        freetts: 'pt-BR-FranciscaNeural',
+      };
+
       document.getElementById('gerar').addEventListener('click', async () => {
+        const provider = document.getElementById('provedor').value;
         const text = document.getElementById('texto').value;
+
         const res = await fetch('${baseUrl}/api/synthesize', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            provider,
+            voice_id: VOZ_PADRAO[provider],
             text,
-            voice_id: '933563129e564b19a115bedd57b7406a'
-          })
+            ...(provider === 'speechify'
+              ? { speechify_model: 'simba-3.5', language: 'pt-BR', audio_format: 'mp3' }
+              : {}),
+          }),
         });
         if (!res.ok) return console.error(await res.json());
         const blob = await res.blob();
@@ -215,88 +470,120 @@ Invoke-WebRequest \`
 </html>`,
     },
     react: {
-      title: 'Componente React',
+      title: 'Componente React carregando modelos via GET /api/models',
       lang: 'typescript',
-      code: `import { useState } from 'react';
+      code: `import { useEffect, useState } from 'react';
 
-export function GeradorVoz() {
-  const [texto, setTexto] = useState('Olá! Testando a VoxAI Studio API em React.');
+interface ModelOption {
+  id: string;
+  provider: 'fish_audio' | 'freetts' | 'speechify';
+  name: string;
+  default_voice_id: string;
+}
+
+export function GeradorMultiModelo() {
+  const [models, setModels] = useState<ModelOption[]>([]);
+  const [selectedId, setSelectedId] = useState('simba-3.5');
+  const [texto, setTexto] = useState('Olá! Testando múltiplos modelos na VoxAI Studio API.');
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
-  const [carregando, setCarregando] = useState(false);
+
+  useEffect(() => {
+    fetch('${baseUrl}/api/models')
+      .then((r) => r.json())
+      .then((data) => setModels(data.models || []));
+  }, []);
 
   async function sintetizar() {
-    setCarregando(true);
-    try {
-      const res = await fetch('${baseUrl}/api/synthesize', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          text: texto,
-          voice_id: '933563129e564b19a115bedd57b7406a'
-        })
-      });
-      if (!res.ok) throw new Error('Falha ao gerar áudio');
-      const blob = await res.blob();
-      setAudioUrl(URL.createObjectURL(blob));
-    } finally {
-      setCarregando(false);
-    }
+    const model = models.find((m) => m.id === selectedId);
+    if (!model) return;
+
+    const res = await fetch('${baseUrl}/api/synthesize', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        provider: model.provider,
+        voice_id: model.default_voice_id,
+        text: texto,
+        ...(model.provider === 'speechify' ? { speechify_model: model.id, audio_format: 'mp3' } : {}),
+      }),
+    });
+    if (!res.ok) throw new Error('Falha ao gerar áudio');
+    const blob = await res.blob();
+    setAudioUrl(URL.createObjectURL(blob));
   }
 
   return (
     <div>
+      <select value={selectedId} onChange={(e) => setSelectedId(e.target.value)}>
+        {models.map((m) => (
+          <option key={m.id} value={m.id}>{m.name}</option>
+        ))}
+      </select>
       <textarea value={texto} onChange={(e) => setTexto(e.target.value)} />
-      <button onClick={sintetizar} disabled={carregando}>
-        {carregando ? 'Gerando...' : 'Gerar MP3'}
-      </button>
+      <button onClick={sintetizar}>Gerar Áudio</button>
       {audioUrl && <audio controls src={audioUrl} />}
     </div>
   );
 }`,
     },
     javascript: {
-      title: 'JavaScript (Buscar vozes + gerar áudio)',
+      title: 'JavaScript (Descobrir modelos + buscar vozes + sintetizar)',
       lang: 'javascript',
-      code: `// 1. Buscar vozes em português ordenadas por popularidade
-const busca = await fetch('${baseUrl}/api/voices?language=pt&sort_by=task_count&page=1&page_size=10');
+      code: `// 1. Listar modelos disponíveis no servidor
+const { models } = await (await fetch('${baseUrl}/api/models')).json();
+console.log('Modelos:', models.map((m) => \`\${m.provider}/\${m.id}\`));
+
+// 2. Buscar vozes Speechify compatíveis com Simba 3.5 em português
+const busca = await fetch('${baseUrl}/api/voices?provider=speechify&model=simba-3.5&language=pt&page_size=10');
 const { items } = await busca.json();
 const vozEscolhida = items[0];
 
-// 2. Sintetizar áudio usando o voice_id retornado
+// 3. Sintetizar escolhendo provedor, modelo e formato
 const sintese = await fetch('${baseUrl}/api/synthesize', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
-    text: 'Olá! Voz escolhida dinamicamente pela API.',
-    voice_id: vozEscolhida.voice_id
-  })
+    provider: 'speechify',
+    speechify_model: 'simba-3.5',
+    language: 'pt-BR',
+    audio_format: 'mp3',
+    voice_id: vozEscolhida.voice_id,
+    text: 'Olá! Voz e modelo escolhidos dinamicamente pela API.',
+  }),
 });
 
-const mp3Blob = await sintese.blob();
-const audio = new Audio(URL.createObjectURL(mp3Blob));
-audio.play();`,
+const audioBlob = await sintese.blob();
+new Audio(URL.createObjectURL(audioBlob)).play();`,
     },
     python: {
-      title: 'Python (Pesquisar vozes + salvar MP3)',
+      title: 'Python (Listar modelos + pesquisar vozes + salvar áudio)',
       lang: 'python',
       code: `import requests
 
 BASE = "${baseUrl}"
 
-# Buscar vozes em português
-voices_resp = requests.get(
-    f"{BASE}/api/voices",
-    params={"language": "pt", "sort_by": "task_count", "page": 1, "page_size": 5},
-    timeout=30,
-)
-voices_resp.raise_for_status()
-voices = voices_resp.json()["items"]
-voice_id = voices[0]["voice_id"]
+# 1. Consultar modelos e provedores disponíveis
+models_data = requests.get(f"{BASE}/api/models", timeout=15).json()
+print("Modelos:", [f"{m['provider']}:{m['id']}" for m in models_data["models"]])
 
-# Gerar áudio MP3
+# 2. Buscar vozes em português no provedor desejado (fish_audio, freetts ou speechify)
+voices = requests.get(
+    f"{BASE}/api/voices",
+    params={"provider": "speechify", "model": "simba-3.5", "language": "pt", "page_size": 5},
+    timeout=30,
+).json()["items"]
+
+# 3. Gerar áudio escolhendo provedor e modelo
 audio_resp = requests.post(
     f"{BASE}/api/synthesize",
-    json={"text": "Olá! Áudio sintetizado em Python.", "voice_id": voice_id},
+    json={
+        "provider": "speechify",
+        "speechify_model": "simba-3.5",
+        "voice_id": voices[0]["voice_id"],
+        "language": "pt-BR",
+        "audio_format": "mp3",
+        "text": "Olá! Áudio sintetizado em Python com Simba 3.5.",
+    },
     timeout=60,
 )
 audio_resp.raise_for_status()
@@ -305,12 +592,16 @@ with open("saida.mp3", "wb") as f:
     f.write(audio_resp.content)`,
     },
     php: {
-      title: 'PHP (cURL)',
+      title: 'PHP (cURL com seleção de provedor e modelo)',
       lang: 'php',
       code: `<?php
 $payload = json_encode([
-    'text' => 'Olá! Integração em PHP com a VoxAI Studio API.',
-    'voice_id' => '933563129e564b19a115bedd57b7406a',
+    'provider' => 'speechify',
+    'speechify_model' => 'simba-3.5',
+    'voice_id' => 'fabio-agent',
+    'language' => 'pt-BR',
+    'audio_format' => 'mp3',
+    'text' => 'Olá! Integração em PHP escolhendo provedor e modelo.',
 ]);
 
 $ch = curl_init('${baseUrl}/api/synthesize');
@@ -328,11 +619,11 @@ curl_close($ch);
 
 if ($httpCode === 200 && $audioBytes !== false) {
     file_put_contents('voxai-audio.mp3', $audioBytes);
-    echo "Arquivo MP3 salvo com sucesso.";
+    echo "Arquivo salvo com sucesso.";
 }`,
     },
     nodejs: {
-      title: 'Node.js (fetch nativo + fs)',
+      title: 'Node.js (fetch nativo + streaming / múltiplos provedores)',
       lang: 'javascript',
       code: `import fs from 'node:fs/promises';
 
@@ -340,8 +631,12 @@ const response = await fetch('${baseUrl}/api/synthesize', {
   method: 'POST',
   headers: { 'Content-Type': 'application/json' },
   body: JSON.stringify({
-    text: 'Olá! Exemplo em Node.js salvando áudio MP3.',
-    voice_id: '933563129e564b19a115bedd57b7406a',
+    provider: 'speechify', // ou 'fish_audio' | 'freetts'
+    speechify_model: 'simba-3.5', // 'simba-3.5' | 'simba-3.2' | 'simba-3.0'
+    voice_id: 'fabio-agent',
+    language: 'pt-BR',
+    audio_format: 'mp3',
+    text: 'Olá! Exemplo em Node.js escolhendo o modelo pela API.',
   }),
 });
 
@@ -352,7 +647,13 @@ if (!response.ok) {
 
 const buffer = Buffer.from(await response.arrayBuffer());
 await fs.writeFile('voxai-audio.mp3', buffer);
-console.log('Salvo em voxai-audio.mp3:', buffer.byteLength, 'bytes');`,
+console.log(
+  'Salvo:',
+  buffer.byteLength,
+  'bytes ·',
+  response.headers.get('x-voxai-provider'),
+  response.headers.get('x-voxai-model')
+);`,
     },
   };
 
@@ -385,6 +686,40 @@ console.log('Salvo em voxai-audio.mp3:', buffer.byteLength, 'bytes');`,
             <p className="px-2.5 py-2 text-xs text-[#738099]">Nenhuma seção encontrada.</p>
           )}
         </nav>
+
+        <div className="pt-3 border-t border-[#1D2331] space-y-2 text-xs">
+          <div className="text-[11px] text-[#6F7C94] px-2">Cópia rápida</div>
+          <button
+            type="button"
+            onClick={() =>
+              triggerCopy('sidebar-full-doc', buildFullDocumentationMarkdown(baseUrl, apiVersion))
+            }
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg bg-[#1A2133] border border-[#2B3650] text-[#E5ECFA] hover:border-[#4F7CFF] hover:text-white transition-colors"
+          >
+            <span className="truncate">
+              {copiedKey === 'sidebar-full-doc' ? 'Documentação copiada!' : 'Copiar toda documentação'}
+            </span>
+            {copiedKey === 'sidebar-full-doc' ? (
+              <Check className="h-3.5 w-3.5 text-[#22C55E] shrink-0" />
+            ) : (
+              <FileText className="h-3.5 w-3.5 text-[#8EB0FF] shrink-0" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => triggerCopy('sidebar-all-routes', buildAllRoutesText(baseUrl))}
+            className="w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#161B27] border border-[#242C3E] text-[#94A0B8] hover:border-[#4F7CFF] hover:text-white transition-colors"
+          >
+            <span className="truncate">
+              {copiedKey === 'sidebar-all-routes' ? 'Rotas copiadas!' : 'Copiar todas as rotas'}
+            </span>
+            {copiedKey === 'sidebar-all-routes' ? (
+              <Check className="h-3.5 w-3.5 text-[#22C55E] shrink-0" />
+            ) : (
+              <Copy className="h-3.5 w-3.5 shrink-0" />
+            )}
+          </button>
+        </div>
 
         <div className="pt-3 border-t border-[#1D2331] space-y-1.5 text-xs">
           <div className="text-[11px] text-[#6F7C94] px-2">Especificações</div>
@@ -423,47 +758,200 @@ console.log('Salvo em voxai-audio.mp3:', buffer.byteLength, 'bytes');`,
         {/* 1. Introdução */}
         {isSectionVisible('introducao') && (
           <section id="introducao" className="scroll-mt-6 space-y-5">
-            <div className="space-y-2">
-              <div className="text-xs text-[#8B97AE] font-mono">
-                VoxAI Studio API · Versão {apiVersion} · Acesso público sem token
+            <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4">
+              <div className="space-y-2 min-w-0">
+                <div className="text-xs text-[#8B97AE] font-mono">
+                  VoxAI Studio API · Versão {apiVersion} · 3 Provedores Integrados
+                </div>
+                <h2 className="text-2xl font-bold text-[#F4F6FA] tracking-tight">
+                  Documentação Pública da VoxAI Studio API
+                </h2>
+                <p className="text-sm leading-relaxed text-[#A4B0C6] max-w-3xl">
+                  API REST unificada para consultar modelos, pesquisar vozes e sintetizar áudio natural em{' '}
+                  <strong className="text-[#F1F4F9] font-medium">Fish Audio</strong> (<code className="font-mono text-[#8EB0FF]">s3-pro-free</code>),{' '}
+                  <strong className="text-[#F1F4F9] font-medium">FreeTTS API</strong> (<code className="font-mono text-[#8EB0FF]">freetts-neural</code> com 2.489+ vozes e legendas SRT) e{' '}
+                  <strong className="text-[#F1F4F9] font-medium">Speechify API</strong> (<code className="font-mono text-[#8EB0FF]">simba-3.5</code>,{' '}
+                  <code className="font-mono text-[#8EB0FF]">simba-3.2</code> e{' '}
+                  <code className="font-mono text-[#8EB0FF]">simba-3.0</code> em 48 idiomas com SSML e streaming real). Todas as chaves ficam protegidas exclusivamente no servidor.
+                </p>
               </div>
-              <h2 className="text-2xl font-bold text-[#F4F6FA] tracking-tight">
-                Documentação Pública da VoxAI Studio API
-              </h2>
-              <p className="text-sm leading-relaxed text-[#A4B0C6] max-w-3xl">
-                API REST para descoberta, filtragem e paginação de vozes da biblioteca Fish Audio e síntese de áudio MP3 natural utilizando exclusivamente o modelo gratuito{' '}
-                <code className="font-mono text-[#8EB0FF]">s3-pro-free</code>. Todos os endpoints públicos podem ser consumidos diretamente sem login, token ou autenticação por parte do cliente.
-              </p>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    triggerCopy('hero-full-doc', buildFullDocumentationMarkdown(baseUrl, apiVersion))
+                  }
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#4F7CFF] hover:bg-[#3F6DF5] text-xs font-semibold text-white transition-colors whitespace-nowrap"
+                >
+                  {copiedKey === 'hero-full-doc' ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" />
+                      <span>Documentação copiada</span>
+                    </>
+                  ) : (
+                    <>
+                      <FileText className="h-3.5 w-3.5" />
+                      <span>Copiar documentação completa</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => triggerCopy('hero-all-routes', buildAllRoutesText(baseUrl))}
+                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-[#161B27] border border-[#2B354B] hover:border-[#4F7CFF] text-xs font-medium text-[#DCE3F0] hover:text-white transition-colors whitespace-nowrap"
+                >
+                  {copiedKey === 'hero-all-routes' ? (
+                    <>
+                      <Check className="h-3.5 w-3.5 text-[#22C55E]" />
+                      <span>Rotas copiadas</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="h-3.5 w-3.5" />
+                      <span>Copiar todas as rotas</span>
+                    </>
+                  )}
+                </button>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 border-y border-[#202634] py-4 text-xs">
               <div>
                 <div className="text-[#738099]">URL Base</div>
-                <div className="mt-1 font-mono text-[#F1F4F9] break-all">{baseUrl}</div>
+                <div className="mt-1 flex items-center gap-1.5">
+                  <span className="font-mono text-[#F1F4F9] break-all">{baseUrl}</span>
+                  <button
+                    type="button"
+                    onClick={() => triggerCopy('base-url', baseUrl)}
+                    title="Copiar URL Base"
+                    className="p-1 rounded text-[#8B97AE] hover:text-white hover:bg-[#1C2232] shrink-0"
+                  >
+                    {copiedKey === 'base-url' ? (
+                      <Check className="h-3.5 w-3.5 text-[#22C55E]" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
               </div>
               <div>
-                <div className="text-[#738099]">Provedor de síntese</div>
-                <div className="mt-1 font-medium text-[#F1F4F9]">Fish Audio</div>
+                <div className="text-[#738099]">Provedores suportados</div>
+                <div className="mt-1 font-mono text-[#F1F4F9]">fish_audio · freetts · speechify</div>
               </div>
               <div>
-                <div className="text-[#738099]">Modelo ativo</div>
-                <div className="mt-1 font-mono text-[#8EB0FF]">s3-pro-free</div>
+                <div className="text-[#738099]">Modelos selecionáveis</div>
+                <div className="mt-1 font-mono text-[#8EB0FF]">s3-pro-free · neural · simba-3.5/3.2/3.0</div>
               </div>
               <div>
-                <div className="text-[#738099]">Autenticação pública</div>
-                <div className="mt-1 font-medium text-[#4ADE80]">Não exigida</div>
+                <div className="text-[#738099]">Autenticação cliente</div>
+                <div className="mt-1 font-medium text-[#4ADE80]">Não exigida (chaves no backend)</div>
               </div>
             </div>
           </section>
         )}
 
-        {/* 2. Busca de vozes */}
+        {/* 2. Provedores e modelos */}
+        {isSectionVisible('provedores-modelos') && (
+          <section id="provedores-modelos" className="scroll-mt-6 space-y-5">
+            <div className="space-y-1.5">
+              <h2 className="text-xl font-semibold text-[#F4F6FA]">2. Provedores e escolha de modelos</h2>
+              <p className="text-sm text-[#9DA8BE]">
+                Consulte dinamicamente os provedores e modelos disponíveis em{' '}
+                <code className="font-mono text-[#4ADE80]">GET /api/models</code> (com filtro opcional{' '}
+                <code className="font-mono text-[#8EB0FF]">?provider=fish_audio|freetts|speechify</code>) ou em{' '}
+                <code className="font-mono text-[#4ADE80]">GET /api/config</code>. Para escolher o motor na síntese, envie{' '}
+                <code className="font-mono text-[#8EB0FF]">provider</code> e, no caso da Speechify,{' '}
+                <code className="font-mono text-[#8EB0FF]">speechify_model</code>.
+              </p>
+            </div>
+
+            <div className="overflow-x-auto rounded-xl border border-[#222836]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#12151D] border-b border-[#222836] text-[#8B97AE]">
+                  <tr>
+                    <th className="py-3 px-4 font-medium">provider</th>
+                    <th className="py-3 px-4 font-medium">Modelo</th>
+                    <th className="py-3 px-4 font-medium">Idiomas</th>
+                    <th className="py-3 px-4 font-medium">Formatos</th>
+                    <th className="py-3 px-4 font-medium">Limite</th>
+                    <th className="py-3 px-4 font-medium">Recursos</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1D2230] text-[#CBD5E8]">
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#4ADE80]">fish_audio</td>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">s3-pro-free</td>
+                    <td className="py-3 px-4">Multilíngue (PT, EN, ES, JA, ZH...)</td>
+                    <td className="py-3 px-4 font-mono">mp3</td>
+                    <td className="py-3 px-4 font-mono tabular-nums">5.000</td>
+                    <td className="py-3 px-4">Streaming real, tags <code className="font-mono">[excited]</code>/<code className="font-mono">[break]</code></td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#4ADE80]">freetts</td>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">freetts-neural</td>
+                    <td className="py-3 px-4">140+ idiomas (2.489+ vozes)</td>
+                    <td className="py-3 px-4 font-mono">mp3, mp3-hd, wav, ogg</td>
+                    <td className="py-3 px-4 font-mono tabular-nums">5.000</td>
+                    <td className="py-3 px-4">Controle <code className="font-mono">rate</code>/<code className="font-mono">pitch</code> + legendas SRT</td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#4ADE80]">speechify</td>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">simba-3.5</td>
+                    <td className="py-3 px-4">48 idiomas (PT-BR, PT-PT, EN, ES...)</td>
+                    <td className="py-3 px-4 font-mono">mp3, wav, ogg, aac</td>
+                    <td className="py-3 px-4 font-mono tabular-nums">20.000</td>
+                    <td className="py-3 px-4">Recomendado, SSML, streaming real</td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#4ADE80]">speechify</td>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">simba-3.2</td>
+                    <td className="py-3 px-4">Inglês (en-US, en-GB)</td>
+                    <td className="py-3 px-4 font-mono">mp3, wav, ogg, aac</td>
+                    <td className="py-3 px-4 font-mono tabular-nums">20.000</td>
+                    <td className="py-3 px-4">Inglês expressivo, SSML, streaming real</td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#4ADE80]">speechify</td>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">simba-3.0</td>
+                    <td className="py-3 px-4">6 idiomas (en, de, es, fr, it, pt-BR)</td>
+                    <td className="py-3 px-4 font-mono">mp3, wav, ogg, aac</td>
+                    <td className="py-3 px-4 font-mono tabular-nums">20.000</td>
+                    <td className="py-3 px-4">SSML, streaming real</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <CodeBlock
+              title="Consultar provedores e modelos disponíveis (GET /api/models)"
+              language="bash"
+              code={`# Listar todos os provedores e modelos disponíveis (com status configured)
+curl "${baseUrl}/api/models"
+
+# Filtrar apenas os modelos da Speechify (simba-3.5, simba-3.2, simba-3.0)
+curl "${baseUrl}/api/models?provider=speechify"
+
+# Verificar status de credenciais de todos os provedores
+curl "${baseUrl}/api/health"`}
+            />
+
+            <CodeBlock
+              title="Exemplo de resposta — GET /api/models"
+              language="json"
+              code={modelsResponseExample}
+            />
+          </section>
+        )}
+
+        {/* 3. Busca de vozes */}
         {isSectionVisible('busca-vozes') && (
           <section id="busca-vozes" className="scroll-mt-6 space-y-5">
             <div className="space-y-1.5">
-              <h2 className="text-xl font-semibold text-[#F4F6FA]">2. Busca de vozes</h2>
+              <h2 className="text-xl font-semibold text-[#F4F6FA]">3. Busca de vozes por provedor e modelo</h2>
               <p className="text-sm text-[#9DA8BE]">
-                O endpoint <code className="font-mono text-[#4ADE80]">GET /api/voices</code> consulta a biblioteca real da Fish Audio com suporte a combinações de filtros, ordenação, cache no servidor e paginação.
+                O endpoint <code className="font-mono text-[#4ADE80]">GET /api/voices</code> aceita o parâmetro{' '}
+                <code className="font-mono text-[#8EB0FF]">provider</code> para consultar o catálogo da Fish Audio (padrão), FreeTTS API ou Speechify — incluindo filtro por modelo Simba (<code className="font-mono text-[#8EB0FF]">model</code>) e vozes gratuitas (<code className="font-mono text-[#8EB0FF]">free_only</code>).
               </p>
             </div>
 
@@ -478,24 +966,35 @@ console.log('Salvo em voxai-audio.mp3:', buffer.byteLength, 'bytes');`,
                 </thead>
                 <tbody className="divide-y divide-[#1D2230] text-[#CBD5E8]">
                   <tr>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">provider</td>
+                    <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
+                    <td className="py-3 px-4">
+                      Seleciona o catálogo: <code className="font-mono">fish_audio</code> (padrão), <code className="font-mono">freetts</code> ou <code className="font-mono">speechify</code>.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">model</td>
+                    <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
+                    <td className="py-3 px-4">
+                      Usado com <code className="font-mono">provider=speechify</code> para filtrar vozes compatíveis com <code className="font-mono">simba-3.5</code>, <code className="font-mono">simba-3.2</code> ou <code className="font-mono">simba-3.0</code>.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">free_only</td>
+                    <td className="py-3 px-4 font-mono text-[#8B97AE]">boolean</td>
+                    <td className="py-3 px-4">
+                      Usado com <code className="font-mono">provider=freetts</code>: retorna apenas vozes do plano gratuito (<code className="font-mono">true</code>).
+                    </td>
+                  </tr>
+                  <tr>
                     <td className="py-3 px-4 font-mono text-[#8EB0FF]">search</td>
                     <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
-                    <td className="py-3 px-4">Pesquisa por nome, descrição, estilo ou palavra-chave.</td>
+                    <td className="py-3 px-4">Pesquisa por nome, descrição, voice_id ou palavra-chave.</td>
                   </tr>
                   <tr>
                     <td className="py-3 px-4 font-mono text-[#8EB0FF]">language</td>
                     <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
-                    <td className="py-3 px-4">Filtra por código de idioma ISO (ex.: pt, en, es, ja, zh).</td>
-                  </tr>
-                  <tr>
-                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">page</td>
-                    <td className="py-3 px-4 font-mono text-[#8B97AE]">integer</td>
-                    <td className="py-3 px-4">Número da página para paginação (padrão: 1).</td>
-                  </tr>
-                  <tr>
-                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">page_size</td>
-                    <td className="py-3 px-4 font-mono text-[#8B97AE]">integer</td>
-                    <td className="py-3 px-4">Quantidade de resultados por página (1 a 100; padrão: 20).</td>
+                    <td className="py-3 px-4">Filtra por código de idioma ISO/BCP-47 (ex.: pt, pt-BR, en, es, ja, zh).</td>
                   </tr>
                   <tr>
                     <td className="py-3 px-4 font-mono text-[#8EB0FF]">gender</td>
@@ -503,137 +1002,232 @@ console.log('Salvo em voxai-audio.mp3:', buffer.byteLength, 'bytes');`,
                     <td className="py-3 px-4">Filtro de sexo / gênero vocal: female, male ou neutral.</td>
                   </tr>
                   <tr>
-                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">age</td>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">age / style / tags</td>
                     <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
-                    <td className="py-3 px-4">Filtro de faixa etária vocal: young (jovem), middle-aged (adulto) ou old (maduro).</td>
+                    <td className="py-3 px-4">
+                      Faixa etária (<code className="font-mono">young</code>, <code className="font-mono">middle-aged</code>, <code className="font-mono">old</code>), estilo (<code className="font-mono">narration</code>, <code className="font-mono">calm</code>, <code className="font-mono">gaming</code>) e tags separadas por vírgula.
+                    </td>
                   </tr>
                   <tr>
-                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">style</td>
-                    <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
-                    <td className="py-3 px-4">Filtro de estilo vocal (ex.: narration, advertisement, conversational, storytelling, gaming, calm, energetic, deep, soft).</td>
-                  </tr>
-                  <tr>
-                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">tags</td>
-                    <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
-                    <td className="py-3 px-4">Características vocais separadas por vírgula (ex.: narration,calm).</td>
-                  </tr>
-                  <tr>
-                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">author</td>
-                    <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
-                    <td className="py-3 px-4">Filtro complementar pelo nome do criador nos resultados retornados.</td>
-                  </tr>
-                  <tr>
-                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">has_sample</td>
-                    <td className="py-3 px-4 font-mono text-[#8B97AE]">boolean</td>
-                    <td className="py-3 px-4">Quando true, retorna apenas vozes que possuem áudio de demonstração.</td>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">author / has_sample</td>
+                    <td className="py-3 px-4 font-mono text-[#8B97AE]">string / boolean</td>
+                    <td className="py-3 px-4">Filtra por criador ou exibe apenas vozes com prévia de áudio (<code className="font-mono">has_sample=true</code>).</td>
                   </tr>
                   <tr>
                     <td className="py-3 px-4 font-mono text-[#8EB0FF]">sort_by</td>
                     <td className="py-3 px-4 font-mono text-[#8B97AE]">string</td>
                     <td className="py-3 px-4">
-                      Ordenação: task_count (mais populares), score (mais relevantes), created_at (mais recentes) ou like_count (complementar por curtidas).
+                      Ordenação: <code className="font-mono">task_count</code> (populares), <code className="font-mono">score</code> (relevantes), <code className="font-mono">created_at</code> (recentes) ou <code className="font-mono">like_count</code>.
                     </td>
+                  </tr>
+                  <tr>
+                    <td className="py-3 px-4 font-mono text-[#8EB0FF]">page / page_size</td>
+                    <td className="py-3 px-4 font-mono text-[#8B97AE]">integer</td>
+                    <td className="py-3 px-4">Paginação real (padrão: page=1, page_size=20, máximo 100).</td>
                   </tr>
                 </tbody>
               </table>
             </div>
 
             <CodeBlock
-              title="Exemplos de consultas em GET /api/voices"
+              title="Exemplos de consultas em GET /api/voices (por provedor e modelo)"
               language="bash"
-              code={`# Listar vozes disponíveis (padrão 20 por página)
-curl "${baseUrl}/api/voices"
+              code={`# Speechify: vozes em português compatíveis com o modelo Simba 3.5
+curl "${baseUrl}/api/voices?provider=speechify&model=simba-3.5&language=pt"
 
-# Buscar vozes em português
-curl "${baseUrl}/api/voices?language=pt"
+# Speechify: vozes em inglês otimizadas para o modelo Simba 3.2
+curl "${baseUrl}/api/voices?provider=speechify&model=simba-3.2&page_size=20"
 
-# Buscar vozes em inglês
-curl "${baseUrl}/api/voices?language=en"
+# FreeTTS API: vozes neurais gratuitas em português
+curl "${baseUrl}/api/voices?provider=freetts&free_only=true&language=pt"
 
-# Buscar por nome
-curl "${baseUrl}/api/voices?search=Isabela"
+# Fish Audio (padrão): vozes femininas em português com tags e ordenação
+curl "${baseUrl}/api/voices?provider=fish_audio&language=pt&gender=female&tags=calm,narration&sort_by=task_count"
 
-# Buscar por palavra-chave
-curl "${baseUrl}/api/voices?search=narration"
-
-# Filtrar por idioma e tags simultaneamente
-curl "${baseUrl}/api/voices?language=pt&gender=female&tags=calm,narration"
-
-# Carregar mais vozes (próxima página mantendo filtros)
-curl "${baseUrl}/api/voices?language=pt&page=2&page_size=20"
-
-# Ordenar por popularidade (mais usadas)
-curl "${baseUrl}/api/voices?sort_by=task_count&page_size=20"`}
+# Paginação mantendo filtros
+curl "${baseUrl}/api/voices?provider=freetts&language=en&page=2&page_size=20"`}
             />
 
             <CodeBlock
-              title="Exemplo de resposta JSON real"
+              title="Exemplo de resposta JSON — GET /api/voices?provider=speechify&language=pt"
               language="json"
               code={voiceResponseExample}
             />
           </section>
         )}
 
-        {/* 3. Geração de voz */}
+        {/* 4. Geração de voz e escolha de modelo */}
         {isSectionVisible('geracao-voz') && (
           <section id="geracao-voz" className="scroll-mt-6 space-y-5">
             <div className="space-y-1.5">
-              <h2 className="text-xl font-semibold text-[#F4F6FA]">3. Geração de voz</h2>
+              <h2 className="text-xl font-semibold text-[#F4F6FA]">4. Geração de voz e parâmetros por modelo</h2>
               <p className="text-sm text-[#9DA8BE]">
-                O endpoint <code className="font-mono text-[#FCD34D]">POST /api/synthesize</code> converte texto em áudio MP3 utilizando o modelo gratuito{' '}
-                <code className="font-mono text-[#8EB0FF]">s3-pro-free</code>. Para entrega incremental de bytes, também está disponível{' '}
-                <code className="font-mono text-[#FCD34D]">POST /api/synthesize/stream</code>.
+                Envie <code className="font-mono text-[#FCD34D]">POST /api/synthesize</code> (download completo) ou{' '}
+                <code className="font-mono text-[#FCD34D]">POST /api/synthesize/stream</code> (streaming progressivo para Fish Audio e Speechify). Escolha o provedor em{' '}
+                <code className="font-mono text-[#8EB0FF]">provider</code> e o modelo Simba em{' '}
+                <code className="font-mono text-[#8EB0FF]">speechify_model</code>.
               </p>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs bg-[#12151D] border border-[#222836] rounded-xl p-5">
-              <div className="space-y-2">
-                <div className="font-semibold text-[#F1F4F9]">Campos aceitos</div>
-                <ul className="space-y-1.5 text-[#9DA8BE]">
-                  <li>
-                    <code className="font-mono text-[#8EB0FF]">text</code> (obrigatório): texto a sintetizar, incluindo tags opcionais como <code className="font-mono">[excited]</code>, <code className="font-mono">[whispering]</code>, <code className="font-mono">[break]</code>.
-                  </li>
-                  <li>
-                    <code className="font-mono text-[#8EB0FF]">voice_id</code>: identificador real da voz obtido em <code className="font-mono">GET /api/voices</code>.
-                  </li>
-                  <li>
-                    <code className="font-mono text-[#8EB0FF]">speed</code> (opcional): velocidade entre 0.5 e 2.0 (padrão: 1.0).
-                  </li>
-                  <li>
-                    <code className="font-mono text-[#8EB0FF]">mp3_bitrate</code> (opcional): 64, 128 ou 192 kbps (padrão: 128).
-                  </li>
-                </ul>
-              </div>
-              <div className="space-y-2">
-                <div className="font-semibold text-[#F1F4F9]">Especificações técnicas</div>
-                <ul className="space-y-1.5 text-[#9DA8BE]">
-                  <li>Conteúdo enviado: <code className="font-mono">application/json</code></li>
-                  <li>Conteúdo retornado: <code className="font-mono">audio/mpeg</code> (binário MP3)</li>
-                  <li>Limite de texto: até <span className="font-mono tabular-nums">{maxChars.toLocaleString('pt-BR')}</span> caracteres</li>
-                  <li>Processamento: variável conforme tamanho do texto (timeout padrão de 60s)</li>
-                  <li>Erros sempre retornam JSON estruturado — nunca como arquivo MP3</li>
-                </ul>
-              </div>
+            <div className="overflow-x-auto rounded-xl border border-[#222836]">
+              <table className="w-full text-left text-xs">
+                <thead className="bg-[#12151D] border-b border-[#222836] text-[#8B97AE]">
+                  <tr>
+                    <th className="py-3 px-4 font-medium">Campo JSON</th>
+                    <th className="py-3 px-4 font-medium">Aplica-se a</th>
+                    <th className="py-3 px-4 font-medium">Descrição</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1D2230] text-[#CBD5E8]">
+                  <tr>
+                    <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">provider</td>
+                    <td className="py-2.5 px-4 font-mono text-[#8B97AE]">Todos</td>
+                    <td className="py-2.5 px-4">
+                      <code className="font-mono">fish_audio</code> (padrão), <code className="font-mono">freetts</code> ou <code className="font-mono">speechify</code>.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">text</td>
+                    <td className="py-2.5 px-4 font-mono text-[#8B97AE]">Todos (obrigatório)</td>
+                    <td className="py-2.5 px-4">
+                      Texto a sintetizar. Aceita tags <code className="font-mono">[excited]</code> na Fish Audio e SSML <code className="font-mono">&lt;speak&gt;...&lt;/speak&gt;</code> na Speechify.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">voice_id</td>
+                    <td className="py-2.5 px-4 font-mono text-[#8B97AE]">Todos</td>
+                    <td className="py-2.5 px-4">
+                      ID da voz obtido em <code className="font-mono">GET /api/voices</code> (ex.: <code className="font-mono">fabio-agent</code>, <code className="font-mono">pt-BR-FranciscaNeural</code> ou hash Fish Audio).
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">speechify_model</td>
+                    <td className="py-2.5 px-4 font-mono text-[#8B97AE]">speechify</td>
+                    <td className="py-2.5 px-4">
+                      Escolhe o modelo Simba: <code className="font-mono">simba-3.5</code> (padrão, 48 idiomas), <code className="font-mono">simba-3.2</code> (inglês) ou <code className="font-mono">simba-3.0</code> (6 idiomas). Modelos aposentados retornam HTTP 422.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">language</td>
+                    <td className="py-2.5 px-4 font-mono text-[#8B97AE]">speechify</td>
+                    <td className="py-2.5 px-4">
+                      Idioma opcional em BCP-47 para orientar a pronúncia (ex.: <code className="font-mono">pt-BR</code>, <code className="font-mono">pt-PT</code>, <code className="font-mono">en-US</code>, <code className="font-mono">es-ES</code>).
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">audio_format</td>
+                    <td className="py-2.5 px-4 font-mono text-[#8B97AE]">speechify</td>
+                    <td className="py-2.5 px-4">
+                      Formato de saída: <code className="font-mono">mp3</code> (padrão), <code className="font-mono">wav</code>, <code className="font-mono">ogg</code> ou <code className="font-mono">aac</code>. (Streaming suporta mp3, ogg e aac.)
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">output_format</td>
+                    <td className="py-2.5 px-4 font-mono text-[#8B97AE]">freetts</td>
+                    <td className="py-2.5 px-4">
+                      Formato na FreeTTS: <code className="font-mono">mp3</code> (padrão), <code className="font-mono">mp3-hd</code>, <code className="font-mono">wav</code> ou <code className="font-mono">ogg</code>.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">speed / mp3_bitrate</td>
+                    <td className="py-2.5 px-4 font-mono text-[#8B97AE]">fish_audio, speechify</td>
+                    <td className="py-2.5 px-4">
+                      Velocidade de <code className="font-mono">0.5</code> a <code className="font-mono">2.0</code> (padrão 1.0) e bitrate MP3 em <code className="font-mono">64</code>, <code className="font-mono">128</code> ou <code className="font-mono">192</code> kbps.
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">rate / pitch</td>
+                    <td className="py-2.5 px-4 font-mono text-[#8B97AE]">freetts</td>
+                    <td className="py-2.5 px-4">
+                      Velocidade percentual (<code className="font-mono">-50%</code> a <code className="font-mono">+100%</code>) e ajuste de tom (<code className="font-mono">-20Hz</code> a <code className="font-mono">+20Hz</code>).
+                    </td>
+                  </tr>
+                  <tr>
+                    <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">saveToHistory</td>
+                    <td className="py-2.5 px-4 font-mono text-[#8B97AE]">Todos</td>
+                    <td className="py-2.5 px-4">
+                      Define se o áudio gerado é salvo em <code className="font-mono">/api/history</code> (padrão: <code className="font-mono">true</code>).
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
 
-            <CodeBlock
-              title="Exemplo de corpo JSON — POST /api/synthesize"
-              language="json"
-              code={`{
-  "text": "Olá! Esta é uma demonstração da API.",
-  "voice_id": "933563129e564b19a115bedd57b7406a"
-}`}
-            />
+            {/* Abas de exemplo por provedor */}
+            <div className="space-y-3">
+              <div className="flex flex-wrap gap-1 p-1 rounded-lg bg-[#12151D] border border-[#222836] w-fit">
+                {(
+                  [
+                    ['speechify', 'Speechify (Simba 3.5/3.2/3.0)'],
+                    ['fish_audio', 'Fish Audio (s3-pro-free)'],
+                    ['freetts', 'FreeTTS API (Neural + SRT)'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSynthTab(id)}
+                    className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                      synthTab === id
+                        ? 'bg-[#22293A] text-white'
+                        : 'text-[#8B97AE] hover:text-white'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+
+              <p className="text-xs text-[#9DA8BE]">{synthExamples[synthTab].subtitle}</p>
+
+              <CodeBlock
+                title={`Corpo JSON — POST /api/synthesize (${synthExamples[synthTab].title})`}
+                language="json"
+                code={synthExamples[synthTab].standardJson}
+              />
+
+              <CodeBlock
+                title={`Exemplo cURL — ${synthExamples[synthTab].title}`}
+                language="bash"
+                code={synthExamples[synthTab].streamCurl}
+              />
+            </div>
+
+            {/* Cabeçalhos de resposta */}
+            <div className="bg-[#12151D] border border-[#222836] rounded-xl p-5 space-y-2.5 text-xs">
+              <div className="font-semibold text-[#F1F4F9]">Cabeçalhos úteis retornados na resposta de áudio</div>
+              <ul className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[#9DA8BE]">
+                <li>
+                  <code className="font-mono text-[#8EB0FF]">X-VoxAI-Provider</code>: provedor utilizado (<code className="font-mono">fish_audio</code>, <code className="font-mono">freetts</code> ou <code className="font-mono">speechify</code>).
+                </li>
+                <li>
+                  <code className="font-mono text-[#8EB0FF]">X-VoxAI-Model</code>: modelo efetivo (<code className="font-mono">s3-pro-free</code>, <code className="font-mono">freetts-neural</code>, <code className="font-mono">simba-3.5</code>, etc.).
+                </li>
+                <li>
+                  <code className="font-mono text-[#8EB0FF]">X-VoxAI-Cache</code>: <code className="font-mono">HIT</code>, <code className="font-mono">MISS</code> ou <code className="font-mono">COALESCED</code>.
+                </li>
+                <li>
+                  <code className="font-mono text-[#8EB0FF]">X-VoxAI-Srt-Url</code> / <code className="font-mono text-[#8EB0FF]">X-VoxAI-File-Id</code>: caminho das legendas SRT (FreeTTS).
+                </li>
+                <li>
+                  <code className="font-mono text-[#8EB0FF]">X-VoxAI-Billable-Chars</code>: contagem de caracteres faturáveis (Speechify).
+                </li>
+                <li>
+                  <code className="font-mono text-[#8EB0FF]">Server-Timing</code>: métricas de latência do backend e do provedor.
+                </li>
+              </ul>
+            </div>
           </section>
         )}
 
-        {/* 4. Download de áudio */}
+        {/* 5. Download de áudio e SRT */}
         {isSectionVisible('download-mp3') && (
           <section id="download-mp3" className="scroll-mt-6 space-y-4">
             <div className="space-y-1.5">
-              <h2 className="text-xl font-semibold text-[#F4F6FA]">4. Download de áudio MP3</h2>
+              <h2 className="text-xl font-semibold text-[#F4F6FA]">5. Download de áudio e legendas SRT</h2>
               <p className="text-sm text-[#9DA8BE]">
-                Como a resposta de sucesso entrega os bytes diretos do MP3, basta salvar o corpo binário em arquivo ou criar um Blob no navegador.
+                A resposta de sucesso entrega diretamente os bytes do áudio (<code className="font-mono">audio/mpeg</code>, <code className="font-mono">audio/wav</code>, <code className="font-mono">audio/ogg</code> ou <code className="font-mono">audio/aac</code>). Na FreeTTS API, as legendas sincronizadas ficam disponíveis em{' '}
+                <code className="font-mono text-[#4ADE80]">GET /api/freetts/srt/&#123;fileId&#125;</code>.
               </p>
             </div>
 
@@ -669,15 +1263,14 @@ curl "${baseUrl}/api/voices?sort_by=task_count&page_size=20"`}
           </section>
         )}
 
-        {/* 5. Reprodução de amostras */}
+        {/* 6. Reprodução de amostras */}
         {isSectionVisible('amostras') && (
           <section id="amostras" className="scroll-mt-6 space-y-4">
             <div className="space-y-1.5">
-              <h2 className="text-xl font-semibold text-[#F4F6FA]">5. Reprodução de amostras</h2>
+              <h2 className="text-xl font-semibold text-[#F4F6FA]">6. Reprodução de amostras</h2>
               <p className="text-sm text-[#9DA8BE]">
-                Cada item retornado por <code className="font-mono">GET /api/voices</code> expõe o campo{' '}
-                <code className="font-mono text-[#8EB0FF]">sample_audio_url</code> (e a lista completa em{' '}
-                <code className="font-mono text-[#8EB0FF]">samples</code>) quando a voz possuir áudio de demonstração. Carregue a amostra apenas sob demanda ao clicar em reproduzir.
+                Cada item retornado por <code className="font-mono">GET /api/voices</code> expõe{' '}
+                <code className="font-mono text-[#8EB0FF]">sample_audio_url</code> quando a voz possui áudio de demonstração (presente na Fish Audio e nas vozes oficiais da Speechify). Carregue sob demanda ao clicar em ouvir.
               </p>
             </div>
 
@@ -687,8 +1280,8 @@ curl "${baseUrl}/api/voices?sort_by=task_count&page_size=20"`}
               code={`const player = new Audio();
 player.preload = 'none';
 
-async function ouvirAmostraPorIdioma(codigoIdioma = 'pt') {
-  const res = await fetch(\`${baseUrl}/api/voices?language=\${codigoIdioma}&page_size=5\`);
+async function ouvirAmostra(provider = 'speechify', codigoIdioma = 'pt') {
+  const res = await fetch(\`${baseUrl}/api/voices?provider=\${provider}&language=\${codigoIdioma}&page_size=5\`);
   const { items } = await res.json();
 
   const vozComAmostra = items.find((voz) => Boolean(voz.sample_audio_url));
@@ -704,14 +1297,37 @@ async function ouvirAmostraPorIdioma(codigoIdioma = 'pt') {
           </section>
         )}
 
-        {/* 6. Idiomas disponíveis */}
+        {/* 7. Idiomas disponíveis */}
         {isSectionVisible('idiomas') && (
           <section id="idiomas" className="scroll-mt-6 space-y-4">
             <div className="space-y-1.5">
-              <h2 className="text-xl font-semibold text-[#F4F6FA]">6. Idiomas disponíveis</h2>
+              <h2 className="text-xl font-semibold text-[#F4F6FA]">7. Idiomas disponíveis por provedor</h2>
               <p className="text-sm text-[#9DA8BE]">
-                Lista obtida dinamicamente de <code className="font-mono text-[#4ADE80]">GET /api/voices/languages</code> a partir dos resultados reais da biblioteca Fish Audio.
+                Consulte <code className="font-mono text-[#4ADE80]">GET /api/voices/languages?provider=fish_audio|freetts|speechify</code> para listar dinamicamente os idiomas de cada biblioteca.
               </p>
+            </div>
+
+            <div className="flex flex-wrap gap-1 p-1 rounded-lg bg-[#12151D] border border-[#222836] w-fit">
+              {(
+                [
+                  ['speechify', 'Speechify (48 idiomas)'],
+                  ['freetts', 'FreeTTS API'],
+                  ['fish_audio', 'Fish Audio'],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setLangProvider(id)}
+                  className={`px-3 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                    langProvider === id
+                      ? 'bg-[#22293A] text-white'
+                      : 'text-[#8B97AE] hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
             </div>
 
             {loadingLangs ? (
@@ -720,9 +1336,9 @@ async function ouvirAmostraPorIdioma(codigoIdioma = 'pt') {
                 <span>Carregando idiomas descobertos na API...</span>
               </div>
             ) : (
-              <div className="overflow-x-auto rounded-xl border border-[#222836]">
+              <div className="overflow-x-auto rounded-xl border border-[#222836] max-h-[360px] overflow-y-auto">
                 <table className="w-full text-left text-xs">
-                  <thead className="bg-[#12151D] border-b border-[#222836] text-[#8B97AE]">
+                  <thead className="bg-[#12151D] border-b border-[#222836] text-[#8B97AE] sticky top-0">
                     <tr>
                       <th className="py-2.5 px-4 font-medium">Idioma</th>
                       <th className="py-2.5 px-4 font-medium">Código</th>
@@ -730,35 +1346,79 @@ async function ouvirAmostraPorIdioma(codigoIdioma = 'pt') {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#1D2230] text-[#CBD5E8]">
-                    {languages.map((lang) => (
-                      <tr key={lang.code}>
-                        <td className="py-2.5 px-4 font-medium text-[#F1F4F9]">{lang.name}</td>
-                        <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">{lang.code}</td>
-                        <td className="py-2.5 px-4 font-mono text-[#94A0B8]">
-                          GET /api/voices?language={lang.code}
-                        </td>
-                      </tr>
-                    ))}
+                    {languages.map((lang) => {
+                      const langRoute = `${baseUrl}/api/voices?provider=${langProvider}&language=${lang.code}`;
+                      const key = `lang-${langProvider}-${lang.code}`;
+                      return (
+                        <tr key={lang.code}>
+                          <td className="py-2.5 px-4 font-medium text-[#F1F4F9]">{lang.name}</td>
+                          <td className="py-2.5 px-4 font-mono text-[#8EB0FF]">{lang.code}</td>
+                          <td className="py-2.5 px-4 font-mono text-[#94A0B8]">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate">
+                                GET /api/voices?provider={langProvider}&language={lang.code}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => triggerCopy(key, langRoute)}
+                                title="Copiar URL completa deste idioma"
+                                className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[11px] font-sans text-[#94A0B8] hover:text-white hover:bg-[#1C2232] shrink-0"
+                              >
+                                {copiedKey === key ? (
+                                  <>
+                                    <Check className="h-3 w-3 text-[#22C55E]" />
+                                    <span>Copiado</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="h-3 w-3" />
+                                    <span>Copiar</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
             )}
 
             <CodeBlock
-              title="Exemplos de consultas combinadas por idioma"
+              title="Exemplos de consultas de idiomas por provedor"
               language="bash"
-              code={`curl "${baseUrl}/api/voices?language=pt&sort_by=task_count"
-curl "${baseUrl}/api/voices?language=en&gender=female&tags=narration"
-curl "${baseUrl}/api/voices?language=es&page=1&page_size=20"
-curl "${baseUrl}/api/voices?language=ja&sort_by=score"`}
+              code={`curl "${baseUrl}/api/voices/languages?provider=speechify"
+curl "${baseUrl}/api/voices/languages?provider=freetts"
+curl "${baseUrl}/api/voices/languages?provider=fish_audio"`}
             />
           </section>
         )}
 
-        {/* 7. Endpoints e códigos HTTP */}
+        {/* 8. Endpoints e códigos HTTP */}
         {isSectionVisible('endpoints-http') && (
           <section id="endpoints-http" className="scroll-mt-6 space-y-5">
-            <h2 className="text-xl font-semibold text-[#F4F6FA]">7. Endpoints públicos e códigos HTTP</h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-xl font-semibold text-[#F4F6FA]">8. Todas as rotas públicas e códigos HTTP</h2>
+              <button
+                type="button"
+                onClick={() => triggerCopy('table-all-routes', buildAllRoutesText(baseUrl))}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#161B27] border border-[#2B354B] hover:border-[#4F7CFF] text-xs font-medium text-[#DCE3F0] hover:text-white transition-colors"
+              >
+                {copiedKey === 'table-all-routes' ? (
+                  <>
+                    <Check className="h-3.5 w-3.5 text-[#22C55E]" />
+                    <span>Todas as rotas copiadas</span>
+                  </>
+                ) : (
+                  <>
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Copiar todas as rotas</span>
+                  </>
+                )}
+              </button>
+            </div>
 
             <div className="overflow-x-auto rounded-xl border border-[#222836]">
               <table className="w-full text-left text-xs">
@@ -767,44 +1427,51 @@ curl "${baseUrl}/api/voices?language=ja&sort_by=score"`}
                     <th className="py-3 px-4 font-medium">Método</th>
                     <th className="py-3 px-4 font-medium">Endpoint</th>
                     <th className="py-3 px-4 font-medium">Finalidade</th>
+                    <th className="py-3 px-4 font-medium text-right">Copiar</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#1D2230] text-[#CBD5E8]">
-                  <tr>
-                    <td className="py-2.5 px-4 font-mono text-[#4ADE80]">GET</td>
-                    <td className="py-2.5 px-4 font-mono">/api/voices</td>
-                    <td className="py-2.5 px-4">Busca paginada e filtrada na biblioteca da Fish Audio</td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 px-4 font-mono text-[#4ADE80]">GET</td>
-                    <td className="py-2.5 px-4 font-mono">/api/voices/languages</td>
-                    <td className="py-2.5 px-4">Lista dinâmica de idiomas encontrados na biblioteca</td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 px-4 font-mono text-[#FCD34D]">POST</td>
-                    <td className="py-2.5 px-4 font-mono">/api/synthesize</td>
-                    <td className="py-2.5 px-4">Gera e retorna áudio MP3 binário com s3-pro-free</td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 px-4 font-mono text-[#FCD34D]">POST</td>
-                    <td className="py-2.5 px-4 font-mono">/api/synthesize/stream</td>
-                    <td className="py-2.5 px-4">Transmite blocos de áudio MP3 em streaming</td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 px-4 font-mono text-[#4ADE80]">GET</td>
-                    <td className="py-2.5 px-4 font-mono">/api/health</td>
-                    <td className="py-2.5 px-4">Verifica disponibilidade do backend e modelo ativo</td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 px-4 font-mono text-[#4ADE80]">GET</td>
-                    <td className="py-2.5 px-4 font-mono">/api/config</td>
-                    <td className="py-2.5 px-4">Retorna formatos, limites e configurações públicas</td>
-                  </tr>
-                  <tr>
-                    <td className="py-2.5 px-4 font-mono text-[#4ADE80]">GET</td>
-                    <td className="py-2.5 px-4 font-mono">/openapi.json</td>
-                    <td className="py-2.5 px-4">Especificação OpenAPI 3.1.0 atualizada</td>
-                  </tr>
+                  {PUBLIC_API_ROUTES.map((route) => {
+                    const routeKey = `route-${route.method}-${route.path}`;
+                    const fullUrl = `${baseUrl}${route.path}`;
+                    const methodColor =
+                      route.method === 'POST'
+                        ? 'text-[#FCD34D]'
+                        : route.method === 'DELETE'
+                          ? 'text-[#F87171]'
+                          : 'text-[#4ADE80]';
+                    return (
+                      <tr key={routeKey}>
+                        <td className={`py-2.5 px-4 font-mono font-semibold ${methodColor}`}>
+                          {route.method}
+                        </td>
+                        <td className="py-2.5 px-4 font-mono text-[#F1F4F9] whitespace-nowrap">
+                          {route.path}
+                        </td>
+                        <td className="py-2.5 px-4">{route.description}</td>
+                        <td className="py-2.5 px-4 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => triggerCopy(routeKey, `${route.method} ${fullUrl}`)}
+                            title={`Copiar ${route.method} ${fullUrl}`}
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#161B27] border border-[#252D40] text-[#94A0B8] hover:text-white hover:border-[#4F7CFF] transition-colors"
+                          >
+                            {copiedKey === routeKey ? (
+                              <>
+                                <Check className="h-3 w-3 text-[#22C55E]" />
+                                <span className="text-[#4ADE80]">Copiado</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3 w-3" />
+                                <span>Copiar rota</span>
+                              </>
+                            )}
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -822,27 +1489,27 @@ curl "${baseUrl}/api/voices?language=ja&sort_by=score"`}
                   <tr>
                     <td className="py-2.5 px-4 text-[#4ADE80] font-semibold">200</td>
                     <td className="py-2.5 px-4 font-sans text-[#F1F4F9]">Sucesso</td>
-                    <td className="py-2.5 px-4 font-sans">Dados JSON ou arquivo binário MP3 retornado corretamente.</td>
+                    <td className="py-2.5 px-4 font-sans">JSON, legendas SRT ou arquivo binário de áudio retornado corretamente.</td>
                   </tr>
                   <tr>
                     <td className="py-2.5 px-4 text-[#FCD34D] font-semibold">400</td>
                     <td className="py-2.5 px-4 font-sans text-[#F1F4F9]">Requisição inválida</td>
-                    <td className="py-2.5 px-4 font-sans">JSON malformado ou requisição rejeitada por sintaxe incorreta.</td>
+                    <td className="py-2.5 px-4 font-sans">JSON malformado ou sintaxe incorreta no corpo da chamada.</td>
                   </tr>
                   <tr>
                     <td className="py-2.5 px-4 text-[#FCD34D] font-semibold">404</td>
                     <td className="py-2.5 px-4 font-sans text-[#F1F4F9]">Recurso não encontrado</td>
-                    <td className="py-2.5 px-4 font-sans">Endpoint inexistente, voz não localizada ou áudio ausente no histórico.</td>
+                    <td className="py-2.5 px-4 font-sans">Rota inexistente, voz não encontrada, SRT expirado ou item ausente no histórico.</td>
                   </tr>
                   <tr>
                     <td className="py-2.5 px-4 text-[#FCD34D] font-semibold">422</td>
                     <td className="py-2.5 px-4 font-sans text-[#F1F4F9]">Erro de validação</td>
-                    <td className="py-2.5 px-4 font-sans">Texto vazio, acima do limite, voice_id inválido, page/page_size ou sort_by fora do permitido.</td>
+                    <td className="py-2.5 px-4 font-sans">Texto vazio/acima do limite, modelo inválido ou descontinuado (<code className="font-mono">MODEL_RETIRED</code>), <code className="font-mono">voice_id</code> ou formato inválido.</td>
                   </tr>
                   <tr>
                     <td className="py-2.5 px-4 text-[#F87171] font-semibold">429</td>
                     <td className="py-2.5 px-4 font-sans text-[#F1F4F9]">Limite de requisições</td>
-                    <td className="py-2.5 px-4 font-sans">Cota temporária do provedor ou do modelo s3-pro-free atingida.</td>
+                    <td className="py-2.5 px-4 font-sans">Cota temporária do provedor escolhido atingida.</td>
                   </tr>
                   <tr>
                     <td className="py-2.5 px-4 text-[#F87171] font-semibold">500</td>
@@ -851,13 +1518,13 @@ curl "${baseUrl}/api/voices?language=ja&sort_by=score"`}
                   </tr>
                   <tr>
                     <td className="py-2.5 px-4 text-[#F87171] font-semibold">502</td>
-                    <td className="py-2.5 px-4 font-sans text-[#F1F4F9]">Erro do provedor</td>
-                    <td className="py-2.5 px-4 font-sans">Provedor indisponível, erro upstream ou resposta de áudio inválida/vazia.</td>
+                    <td className="py-2.5 px-4 font-sans text-[#F1F4F9]">Erro ou indisponibilidade do provedor</td>
+                    <td className="py-2.5 px-4 font-sans">Credencial do provedor ainda não configurada no servidor ou falha upstream.</td>
                   </tr>
                   <tr>
                     <td className="py-2.5 px-4 text-[#F87171] font-semibold">504</td>
                     <td className="py-2.5 px-4 font-sans text-[#F1F4F9]">Tempo limite excedido</td>
-                    <td className="py-2.5 px-4 font-sans">A resposta do provedor ultrapassou o tempo limite configurado.</td>
+                    <td className="py-2.5 px-4 font-sans">A resposta do provedor ultrapassou o timeout configurado.</td>
                   </tr>
                 </tbody>
               </table>
@@ -865,13 +1532,13 @@ curl "${baseUrl}/api/voices?language=ja&sort_by=score"`}
           </section>
         )}
 
-        {/* 8. Exemplos práticos */}
+        {/* 9. Exemplos práticos */}
         {isSectionVisible('exemplos-praticos') && (
           <section id="exemplos-praticos" className="scroll-mt-6 space-y-4">
             <div className="space-y-1.5">
-              <h2 className="text-xl font-semibold text-[#F4F6FA]">8. Exemplos práticos de integração</h2>
+              <h2 className="text-xl font-semibold text-[#F4F6FA]">9. Exemplos práticos de integração</h2>
               <p className="text-sm text-[#9DA8BE]">
-                Trechos prontos para uso apontando para os endpoints reais deste servidor, sem necessidade de chaves no código cliente.
+                Trechos prontos apontando para as rotas reais deste servidor, permitindo escolher provedor e modelo dinamicamente sem expor chaves no cliente.
               </p>
             </div>
 
@@ -909,7 +1576,7 @@ curl "${baseUrl}/api/voices?language=ja&sort_by=score"`}
           </section>
         )}
 
-        {/* 9. Experimentar API */}
+        {/* 10. Experimentar API */}
         {isSectionVisible('experimentar') && (
           <section id="experimentar" className="scroll-mt-6">
             <ApiPlayground />

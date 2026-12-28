@@ -8,6 +8,7 @@ import type {
   VoicesSearchResponse,
 } from '../src/types/voxai.ts';
 import { FishAudioError, isFishApiKeyConfigured } from './fishAudio.ts';
+import { FishHttpTransportError, readStreamToBuffer, requestFishHttps } from './httpClient.ts';
 
 const FISH_MODEL_LIST_ENDPOINT = 'https://api.fish.audio/model';
 const FISH_PUBLIC_ASSET_BASE = 'https://public-platform.r2.fish.audio';
@@ -97,8 +98,10 @@ interface CacheEntry<T> {
 }
 
 const searchCache = new Map<string, CacheEntry<VoicesSearchResponse>>();
+const inFlightVoiceSearches = new Map<string, Promise<VoicesSearchResponse>>();
 const discoveredLanguagesSet = new Set<string>(FEATURED_LANGUAGE_CODES);
 let languagesWarmupExpiresAt = 0;
+let inFlightLanguagesWarmup: Promise<LanguagesResponse> | null = null;
 
 function getTimeoutMs(): number {
   const parsed = Number(process.env.FISH_API_TIMEOUT_MS);
@@ -471,9 +474,6 @@ export function buildAvailableLanguagesList(): LanguageOption[] {
 }
 
 async function fetchFishModelsUpstream(url: URL): Promise<FishRawListResponse> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), getTimeoutMs());
-
   const headers: Record<string, string> = {
     Accept: 'application/json',
   };
@@ -481,24 +481,42 @@ async function fetchFishModelsUpstream(url: URL): Promise<FishRawListResponse> {
     headers.Authorization = `Bearer ${process.env.FISH_API_KEY!.trim()}`;
   }
 
+  let res;
   try {
-    const response = await fetch(url.toString(), {
+    res = await requestFishHttps(url, {
       method: 'GET',
       headers,
-      signal: controller.signal,
+      timeoutMs: getTimeoutMs(),
     });
+  } catch (err: unknown) {
+    if (err instanceof FishHttpTransportError && err.kind === 'timeout') {
+      throw new FishAudioError(
+        504,
+        'FISH_TIMEOUT',
+        'Tempo limite excedido ao consultar a biblioteca de vozes da Fish Audio.'
+      );
+    }
+    throw new FishAudioError(
+      502,
+      'FISH_CONNECTION_FAILED',
+      'Não foi possível conectar ao catálogo da Fish Audio.'
+    );
+  }
 
-    if (!response.ok) {
+  try {
+    const rawBuffer = await readStreamToBuffer(res.stream);
+    const rawText = rawBuffer.toString('utf8');
+
+    if (res.statusCode < 200 || res.statusCode >= 300) {
       let detail: string | undefined;
       try {
-        const text = await response.text();
-        const parsed = JSON.parse(text) as Record<string, unknown>;
+        const parsed = JSON.parse(rawText) as Record<string, unknown>;
         if (typeof parsed.message === 'string') detail = parsed.message.slice(0, 200);
       } catch {
         // ignora erro ao ler detalhes
       }
 
-      if (response.status === 429) {
+      if (res.statusCode === 429) {
         throw new FishAudioError(
           429,
           'FISH_RATE_LIMIT',
@@ -506,9 +524,9 @@ async function fetchFishModelsUpstream(url: URL): Promise<FishRawListResponse> {
           detail
         );
       }
-      if (response.status === 400 || response.status === 422) {
+      if (res.statusCode === 400 || res.statusCode === 422) {
         throw new FishAudioError(
-          response.status,
+          res.statusCode,
           'FISH_QUERY_REJECTED',
           'A Fish Audio rejeitou os parâmetros da busca informados.',
           detail
@@ -517,15 +535,15 @@ async function fetchFishModelsUpstream(url: URL): Promise<FishRawListResponse> {
       throw new FishAudioError(
         502,
         'FISH_CATALOG_ERROR',
-        `Erro ao consultar o catálogo de vozes da Fish Audio (HTTP ${response.status}).`,
+        `Erro ao consultar o catálogo de vozes da Fish Audio (HTTP ${res.statusCode}).`,
         detail
       );
     }
 
-    return (await response.json()) as FishRawListResponse;
+    return JSON.parse(rawText) as FishRawListResponse;
   } catch (err: unknown) {
     if (err instanceof FishAudioError) throw err;
-    if (err instanceof Error && err.name === 'AbortError') {
+    if (err instanceof FishHttpTransportError && err.kind === 'timeout') {
       throw new FishAudioError(
         504,
         'FISH_TIMEOUT',
@@ -538,7 +556,7 @@ async function fetchFishModelsUpstream(url: URL): Promise<FishRawListResponse> {
       'Não foi possível conectar ao catálogo da Fish Audio.'
     );
   } finally {
-    clearTimeout(timer);
+    res.cleanup();
   }
 }
 
@@ -558,6 +576,25 @@ export async function searchFishAudioVoices(
       },
     };
   }
+
+  const existingInFlight = inFlightVoiceSearches.get(cacheKey);
+  if (existingInFlight) {
+    return existingInFlight;
+  }
+
+  const fetchPromise = executeVoiceSearch(q, cacheKey);
+  inFlightVoiceSearches.set(cacheKey, fetchPromise);
+  try {
+    return await fetchPromise;
+  } finally {
+    inFlightVoiceSearches.delete(cacheKey);
+  }
+}
+
+async function executeVoiceSearch(
+  q: ValidatedVoiceQuery,
+  cacheKey: string
+): Promise<VoicesSearchResponse> {
 
   const upstreamUrl = new URL(FISH_MODEL_LIST_ENDPOINT);
   upstreamUrl.searchParams.set('page_number', String(q.page));
@@ -705,9 +742,21 @@ export async function searchFishAudioVoices(
  */
 export async function getAvailableLanguages(): Promise<LanguagesResponse> {
   const now = Date.now();
-  let discoveredFromApi = false;
+  if (now <= languagesWarmupExpiresAt) {
+    return {
+      languages: buildAvailableLanguagesList(),
+      featured_codes: FEATURED_LANGUAGE_CODES,
+      discovered_from_api: true,
+      provider: 'Fish Audio',
+    };
+  }
 
-  if (now > languagesWarmupExpiresAt) {
+  if (inFlightLanguagesWarmup) {
+    return inFlightLanguagesWarmup;
+  }
+
+  inFlightLanguagesWarmup = (async (): Promise<LanguagesResponse> => {
+    let discoveredFromApi = false;
     try {
       const url = new URL(FISH_MODEL_LIST_ENDPOINT);
       url.searchParams.set('page_number', '1');
@@ -725,19 +774,23 @@ export async function getAvailableLanguages(): Promise<LanguagesResponse> {
           }
         }
         discoveredFromApi = true;
-        languagesWarmupExpiresAt = now + 5 * 60_000;
+        languagesWarmupExpiresAt = Date.now() + 5 * 60_000;
       }
     } catch {
       // Mantém códigos já descobertos se o provedor falhar momentaneamente
     }
-  } else {
-    discoveredFromApi = true;
-  }
 
-  return {
-    languages: buildAvailableLanguagesList(),
-    featured_codes: FEATURED_LANGUAGE_CODES,
-    discovered_from_api: discoveredFromApi,
-    provider: 'Fish Audio',
-  };
+    return {
+      languages: buildAvailableLanguagesList(),
+      featured_codes: FEATURED_LANGUAGE_CODES,
+      discovered_from_api: discoveredFromApi,
+      provider: 'Fish Audio',
+    };
+  })();
+
+  try {
+    return await inFlightLanguagesWarmup;
+  } finally {
+    inFlightLanguagesWarmup = null;
+  }
 }

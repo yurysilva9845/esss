@@ -2,12 +2,13 @@ import { useMemo, useState } from 'react';
 import {
   ArrowUpRight,
   Download,
+  FileText,
   Loader2,
   Play,
   Search,
   Trash2,
 } from 'lucide-react';
-import { formatBytes, formatDateTimeBr, triggerMp3Download } from '../services/api';
+import { formatBytes, formatDateTimeBr, triggerFileDownload } from '../services/api';
 import type { HistoryEntry } from '../types/voxai';
 
 interface HistoryViewProps {
@@ -160,11 +161,23 @@ export function HistoryView({
                     <span aria-hidden="true">·</span>
                     <span>{entry.speed.toFixed(2)}x</span>
                     <span aria-hidden="true">·</span>
-                    <span>{entry.bitrate} kbps</span>
+                    <span>
+                      {entry.provider === 'freetts' || entry.provider === 'speechify'
+                        ? (entry.format || 'mp3').toUpperCase()
+                        : `${entry.bitrate} kbps`}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span>{formatBytes(entry.sizeBytes)}</span>
                     <span aria-hidden="true">·</span>
-                    <span>{entry.mode === 'stream' ? 'Streaming' : 'Padrão'}</span>
+                    <span>
+                      {entry.provider === 'freetts'
+                        ? 'FreeTTS API'
+                        : entry.provider === 'speechify'
+                          ? `Speechify (${entry.mode === 'stream' ? 'Stream' : 'Padrão'})`
+                          : entry.mode === 'stream'
+                            ? 'Streaming'
+                            : 'Padrão'}
+                    </span>
                     <span aria-hidden="true">·</span>
                     <span className="text-[#8EB0FF]">{entry.model}</span>
                   </div>
@@ -182,17 +195,44 @@ export function HistoryView({
 
                   <button
                     type="button"
-                    onClick={() =>
-                      triggerMp3Download(
+                    onClick={() => {
+                      const ext =
+                        entry.format === 'wav'
+                          ? 'wav'
+                          : entry.format === 'ogg'
+                            ? 'ogg'
+                            : entry.format === 'aac'
+                              ? 'aac'
+                              : 'mp3';
+                      triggerFileDownload(
                         `${entry.audioUrl}?download=1`,
-                        `voxai-${entry.voiceName.toLowerCase().replace(/\s+/g, '-')}-${entry.id}.mp3`
-                      )
-                    }
+                        `voxai-${entry.voiceName.toLowerCase().replace(/\s+/g, '-')}-${entry.id}.${ext}`
+                      );
+                    }}
                     className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] border border-[#283042] text-xs font-medium text-[#DCE3F0] hover:border-[#4F7CFF] hover:text-white transition-colors whitespace-nowrap"
                   >
                     <Download className="h-3.5 w-3.5" />
-                    <span>Baixar MP3</span>
+                    <span>
+                      Baixar {(entry.format || 'mp3').replace('mp3-hd', 'mp3').toUpperCase()}
+                    </span>
                   </button>
+
+                  {entry.srtUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        triggerFileDownload(
+                          entry.srtUrl!,
+                          `voxai-${entry.voiceName.toLowerCase().replace(/\s+/g, '-')}-${entry.id}.srt`
+                        )
+                      }
+                      title="Baixar legenda sincronizada SRT"
+                      className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#181D29] border border-[#283042] text-xs font-medium text-[#DCE3F0] hover:border-[#4F7CFF] hover:text-white transition-colors whitespace-nowrap"
+                    >
+                      <FileText className="h-3.5 w-3.5" />
+                      <span>SRT</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"

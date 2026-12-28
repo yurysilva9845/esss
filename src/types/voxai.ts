@@ -1,3 +1,8 @@
+export type TtsProvider = 'fish_audio' | 'freetts' | 'speechify';
+export type FreeTtsOutputFormat = 'mp3' | 'mp3-hd' | 'wav' | 'ogg';
+export type SpeechifyModel = 'simba-3.5' | 'simba-3.2' | 'simba-3.0';
+export type SpeechifyAudioFormat = 'mp3' | 'wav' | 'ogg' | 'aac';
+
 export interface VoiceSample {
   title: string;
   text: string;
@@ -11,7 +16,7 @@ export interface VoiceAuthor {
 }
 
 /**
- * Representação unificada de uma voz da biblioteca Fish Audio ou cadastrada manualmente.
+ * Representação unificada de uma voz da Fish Audio, FreeTTS API, Speechify API ou cadastrada manualmente.
  */
 export interface VoiceItem {
   id: string;
@@ -22,6 +27,7 @@ export interface VoiceItem {
   avatar: string | null;
   language: string;
   languages: string[];
+  locale?: string | null;
   gender: 'female' | 'male' | 'neutral' | null;
   age?: 'young' | 'middle-aged' | 'old' | null;
   category: string;
@@ -33,7 +39,13 @@ export interface VoiceItem {
   sample_text: string | null;
   samples: VoiceSample[];
   isDefault?: boolean;
-  source: 'fish_audio' | 'custom';
+  requiresPro?: boolean;
+  tier?: string | null;
+  staff_pick_rank?: number | null;
+  speechifyModels?: string[];
+  voiceType?: 'shared' | 'personal';
+  provider?: TtsProvider;
+  source: 'fish_audio' | 'freetts' | 'speechify' | 'custom';
   createdAt: string;
 }
 
@@ -49,8 +61,10 @@ export type VoiceSortOption = 'task_count' | 'score' | 'created_at' | 'like_coun
 export type VoiceAgeOption = 'young' | 'middle-aged' | 'old';
 
 export interface VoiceSearchParams {
+  provider?: TtsProvider;
   search?: string;
   language?: string;
+  model?: string;
   page?: number;
   page_size?: number;
   gender?: string;
@@ -59,6 +73,7 @@ export interface VoiceSearchParams {
   tags?: string;
   author?: string;
   has_sample?: boolean;
+  free_only?: boolean;
   sort_by?: VoiceSortOption;
 }
 
@@ -78,6 +93,7 @@ export interface VoicesSearchResponse {
   voices: VoiceItem[];
   pagination: VoicesPagination;
   filters: {
+    provider?: TtsProvider;
     search: string | null;
     language: string | null;
     gender: string | null;
@@ -86,12 +102,15 @@ export interface VoicesSearchResponse {
     tags: string[];
     author: string | null;
     has_sample: boolean;
+    free_only?: boolean;
     sort_by: VoiceSortOption;
   };
   available_languages: LanguageOption[];
   meta: {
     provider: string;
     cached: boolean;
+    free_count?: number;
+    total_catalog?: number;
     native_sort_options: ('task_count' | 'score' | 'created_at')[];
     complementary_notes: string[];
   };
@@ -108,6 +127,19 @@ export interface LanguagesResponse {
   featured_codes: string[];
   discovered_from_api: boolean;
   provider: string;
+}
+
+export interface ProviderPublicMeta {
+  id: TtsProvider;
+  name: string;
+  model: string;
+  models?: string[];
+  formats: string[];
+  maxTextLength: number;
+  supportsStreaming: boolean;
+  supportsPitch: boolean;
+  supportsSrt: boolean;
+  rateLimitNote?: string;
 }
 
 export interface PublicConfig {
@@ -131,6 +163,7 @@ export interface PublicConfig {
   };
   maxTextLength: number;
   streamingSupported: boolean;
+  providers?: ProviderPublicMeta[];
 }
 
 export interface HealthResponse {
@@ -140,6 +173,24 @@ export interface HealthResponse {
   provider: string;
   model: 's3-pro-free';
   apiKeyConfigured: boolean;
+  freettsApiKeyConfigured?: boolean;
+  speechifyApiKeyConfigured?: boolean;
+  providers?: {
+    fish_audio: {
+      configured: boolean;
+      model: 's3-pro-free';
+    };
+    freetts: {
+      configured: boolean;
+      endpoint: string;
+    };
+    speechify: {
+      configured: boolean;
+      defaultModel: SpeechifyModel;
+      models: SpeechifyModel[];
+      endpoint: string;
+    };
+  };
   externalApi: boolean;
   timestamp: string;
 }
@@ -150,14 +201,17 @@ export interface HistoryEntry {
   voiceId: string;
   voiceName: string;
   referenceId: string;
-  model: 's3-pro-free';
-  format: 'mp3';
+  provider?: TtsProvider;
+  model: string;
+  format: string;
   bitrate: number;
   speed: number;
+  pitch?: number;
   sizeBytes: number;
   mode: 'standard' | 'stream';
   createdAt: string;
   audioUrl: string;
+  srtUrl?: string | null;
 }
 
 export interface ApiErrorPayload {
@@ -180,12 +234,17 @@ export interface ActiveAudioTrack {
   text: string;
   voiceName: string;
   referenceId: string;
+  provider?: TtsProvider;
   model: string;
+  format?: string;
   speed: number;
   bitrate: number;
   sizeBytes: number;
   mode: 'standard' | 'stream';
   url: string;
+  downloadUrl?: string;
+  srtUrl?: string | null;
+  isStreaming?: boolean;
   isObjectUrl: boolean;
   createdAt: string;
 }

@@ -2,6 +2,7 @@ import express from 'express';
 import path from 'node:path';
 import { createApiApp } from './server/app.ts';
 import { LOCKED_FISH_MODEL } from './server/fishAudio.ts';
+import { destroyFishHttpAgent } from './server/httpClient.ts';
 import { API_VERSION } from './server/openapi.ts';
 import { initializeStore } from './server/store.ts';
 
@@ -28,11 +29,23 @@ async function startServer(): Promise<void> {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
+  const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(
       `[VoxAI Studio] Servidor ativo na porta ${PORT} | Modelo travado: ${LOCKED_FISH_MODEL} | API v${API_VERSION}`
     );
   });
+
+  // Encerramento limpo do pool HTTPS Keep-Alive e do servidor HTTP
+  const shutdown = () => {
+    destroyFishHttpAgent();
+    server.close(() => {
+      process.exit(0);
+    });
+    setTimeout(() => process.exit(0), 3000).unref();
+  };
+
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 startServer().catch((err) => {

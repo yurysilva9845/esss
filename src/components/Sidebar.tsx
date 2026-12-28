@@ -10,13 +10,14 @@ import {
   RefreshCw,
   X,
 } from 'lucide-react';
-import type { HealthResponse, PublicConfig } from '../types/voxai';
+import type { HealthResponse, PublicConfig, TtsProvider } from '../types/voxai';
 
 export type WorkspaceTab = 'studio' | 'voices' | 'history' | 'documentation';
 
 interface SidebarProps {
   activeTab: WorkspaceTab;
   onSelectTab: (tab: WorkspaceTab) => void;
+  activeProvider: TtsProvider;
   historyCount: number;
   config: PublicConfig | null;
   health: HealthResponse | null;
@@ -29,6 +30,7 @@ interface SidebarProps {
 export function Sidebar({
   activeTab,
   onSelectTab,
+  activeProvider,
   historyCount,
   config,
   health,
@@ -136,13 +138,23 @@ export function Sidebar({
 
       <div className="border-t border-[#202533] px-5 py-5 space-y-4">
         <div className="space-y-1.5">
-          <div className="text-xs font-medium text-[#7C88A0]">Modelo ativo</div>
+          <div className="text-xs font-medium text-[#7C88A0]">Motor ativo</div>
           <div className="text-sm font-semibold text-[#F1F4F9]">
-            {config?.modelDisplayName ?? 'Fish Audio — S3 Pro Free'}
+            {activeProvider === 'freetts'
+              ? 'FreeTTS API — Vozes Neurais'
+              : activeProvider === 'speechify'
+                ? 'Speechify API — Simba'
+                : (config?.modelDisplayName ?? 'Fish Audio — S3 Pro Free')}
           </div>
           <div className="flex items-center gap-1.5 text-xs text-[#94A0B8]">
             <Globe className="h-3.5 w-3.5 shrink-0 text-[#4F7CFF]" />
-            <span>API externa · s3-pro-free</span>
+            <span>
+              {activeProvider === 'freetts'
+                ? 'API externa · 2.489+ vozes + SRT'
+                : activeProvider === 'speechify'
+                  ? 'API externa · Simba 3.5 / 3.2 / 3.0'
+                  : 'API externa · s3-pro-free'}
+            </span>
           </div>
         </div>
 
@@ -162,25 +174,49 @@ export function Sidebar({
           </div>
 
           {health ? (
-            <div className="space-y-1 text-xs">
-              <div className="flex items-center gap-2 text-[#C8D1E2]">
+            <div className="space-y-1.5 text-xs">
+              <div className="flex items-center justify-between gap-2 text-[#C8D1E2]">
+                <span className="text-[#94A0B8]">Fish Audio</span>
                 {health.apiKeyConfigured ? (
-                  <>
-                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#22C55E]" />
-                    <span>Síntese ativa no servidor</span>
-                  </>
+                  <span className="inline-flex items-center gap-1 text-[#86EFAC]">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#22C55E]" />
+                    Ativa
+                  </span>
                 ) : (
-                  <>
-                    <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#F59E0B]" />
-                    <span className="text-[#FCD34D]">Síntese aguardando chave</span>
-                  </>
+                  <span className="inline-flex items-center gap-1 text-[#FCD34D]">
+                    <AlertTriangle className="h-3.5 w-3.5 text-[#F59E0B]" />
+                    Sem chave
+                  </span>
                 )}
               </div>
-              <p className="text-[11px] leading-relaxed text-[#7C88A0]">
-                {health.apiKeyConfigured
-                  ? 'Biblioteca e síntese conectadas ao servidor.'
-                  : 'Biblioteca pública ativa; síntese requer credencial configurada no servidor.'}
-              </p>
+              <div className="flex items-center justify-between gap-2 text-[#C8D1E2]">
+                <span className="text-[#94A0B8]">FreeTTS API</span>
+                {health.freettsApiKeyConfigured ? (
+                  <span className="inline-flex items-center gap-1 text-[#86EFAC]">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#22C55E]" />
+                    Ativa
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[#FCD34D]">
+                    <AlertTriangle className="h-3.5 w-3.5 text-[#F59E0B]" />
+                    Sem chave
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center justify-between gap-2 text-[#C8D1E2]">
+                <span className="text-[#94A0B8]">Speechify API</span>
+                {health.speechifyApiKeyConfigured ? (
+                  <span className="inline-flex items-center gap-1 text-[#86EFAC]">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-[#22C55E]" />
+                    Ativa
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[#FCD34D]">
+                    <AlertTriangle className="h-3.5 w-3.5 text-[#F59E0B]" />
+                    Sem chave
+                  </span>
+                )}
+              </div>
             </div>
           ) : (
             <div className="flex items-center gap-2 text-xs text-[#FCA5A5]">

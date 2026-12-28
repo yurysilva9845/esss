@@ -4,13 +4,15 @@ import os from 'node:os';
 import path from 'node:path';
 import type { CreateVoicePayload, HistoryEntry, VoiceItem } from '../src/types/voxai.ts';
 
-const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+export const IS_SERVERLESS = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
 const DATA_DIR = IS_SERVERLESS
   ? path.resolve(os.tmpdir(), 'voxai-studio-data')
   : path.resolve(process.cwd(), 'data');
 const AUDIO_DIR = path.resolve(DATA_DIR, 'audio');
 const VOICES_FILE = path.resolve(DATA_DIR, 'voices.json');
 const HISTORY_FILE = path.resolve(DATA_DIR, 'history.json');
+
+const MAX_HISTORY_ENTRIES = 100;
 
 export const DEFAULT_SARAH_REFERENCE_ID = '933563129e564b19a115bedd57b7406a';
 
@@ -43,6 +45,26 @@ const SEED_VOICES: VoiceItem[] = [
 const SAFE_ID_REGEX = /^[a-zA-Z0-9_-]{8,64}$/;
 const REFERENCE_ID_REGEX = /^[a-zA-Z0-9_-]{12,80}$/;
 
+// Cache em memória para eliminar leituras repetidas de voices.json e history.json em cada requisição
+let storeInitialized = false;
+let initInFlight: Promise<void> | null = null;
+let voicesCache: VoiceItem[] = [...SEED_VOICES];
+const voicesByReferenceMap = new Map<string, VoiceItem>(
+  SEED_VOICES.map((v) => [v.reference_id, v])
+);
+let historyCache: HistoryEntry[] = [];
+const pendingAudioWrites = new Map<string, Promise<void>>();
+let historyPersistChain: Promise<void> = Promise.resolve();
+let voicesPersistChain: Promise<void> = Promise.resolve();
+
+function rebuildVoicesIndex(voices: VoiceItem[]): void {
+  voicesCache = voices;
+  voicesByReferenceMap.clear();
+  for (const voice of voices) {
+    voicesByReferenceMap.set(voice.reference_id, voice);
+  }
+}
+
 function assertSafeId(id: string): string {
   if (!SAFE_ID_REGEX.test(id)) {
     throw new StoreValidationError('Identificador inválido.');
@@ -66,7 +88,7 @@ async function ensureDirectories(): Promise<void> {
 async function writeJsonAtomic(filePath: string, data: unknown): Promise<void> {
   await ensureDirectories();
   const tempPath = `${filePath}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-  await fs.writeFile(tempPath, JSON.stringify(data, null, 2), 'utf-8');
+  await fs.writeFile(tempPath, JSON.stringify(data), 'utf-8');
   await fs.rename(tempPath, filePath);
 }
 
@@ -109,37 +131,71 @@ function normalizeStoredVoice(v: Partial<VoiceItem>): VoiceItem {
 }
 
 export async function initializeStore(): Promise<void> {
-  await ensureDirectories();
+  if (storeInitialized) return;
+  if (initInFlight) return initInFlight;
 
-  const existingVoices = await readJsonSafe<Partial<VoiceItem>[]>(VOICES_FILE);
-  if (!existingVoices || !Array.isArray(existingVoices) || existingVoices.length === 0) {
-    await writeJsonAtomic(VOICES_FILE, SEED_VOICES);
-  } else {
-    const normalized = existingVoices.map(normalizeStoredVoice);
-    const hasSarah = normalized.some((v) => v.reference_id === DEFAULT_SARAH_REFERENCE_ID);
-    if (!hasSarah) {
-      await writeJsonAtomic(VOICES_FILE, [...SEED_VOICES, ...normalized]);
+  initInFlight = (async () => {
+    await ensureDirectories();
+
+    const [existingVoices, existingHistory] = await Promise.all([
+      readJsonSafe<Partial<VoiceItem>[]>(VOICES_FILE),
+      readJsonSafe<HistoryEntry[]>(HISTORY_FILE),
+    ]);
+
+    if (!existingVoices || !Array.isArray(existingVoices) || existingVoices.length === 0) {
+      rebuildVoicesIndex([...SEED_VOICES]);
+      await writeJsonAtomic(VOICES_FILE, voicesCache);
+    } else {
+      const normalized = existingVoices.map(normalizeStoredVoice);
+      const hasSarah = normalized.some((v) => v.reference_id === DEFAULT_SARAH_REFERENCE_ID);
+      if (!hasSarah) {
+        const merged = [...SEED_VOICES, ...normalized];
+        rebuildVoicesIndex(merged);
+        await writeJsonAtomic(VOICES_FILE, voicesCache);
+      } else {
+        rebuildVoicesIndex(normalized);
+      }
     }
-  }
 
-  const existingHistory = await readJsonSafe<HistoryEntry[]>(HISTORY_FILE);
-  if (!existingHistory || !Array.isArray(existingHistory)) {
-    await writeJsonAtomic(HISTORY_FILE, []);
+    if (!existingHistory || !Array.isArray(existingHistory)) {
+      historyCache = [];
+      await writeJsonAtomic(HISTORY_FILE, historyCache);
+    } else {
+      historyCache = existingHistory.sort(
+        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+      );
+    }
+
+    storeInitialized = true;
+  })();
+
+  try {
+    await initInFlight;
+  } finally {
+    initInFlight = null;
   }
 }
 
 export async function listVoices(): Promise<VoiceItem[]> {
   await initializeStore();
-  const voices = await readJsonSafe<Partial<VoiceItem>[]>(VOICES_FILE);
-  return Array.isArray(voices) ? voices.map(normalizeStoredVoice) : SEED_VOICES;
+  return [...voicesCache];
+}
+
+/**
+ * Busca instantânea O(1) em memória (zero I/O em disco durante a síntese).
+ */
+export function findVoiceByReferenceIdSync(referenceId: string): VoiceItem | undefined {
+  return voicesByReferenceMap.get(referenceId);
 }
 
 export async function findVoiceByReferenceId(referenceId: string): Promise<VoiceItem | undefined> {
-  const voices = await listVoices();
-  return voices.find((v) => v.reference_id === referenceId);
+  await initializeStore();
+  return voicesByReferenceMap.get(referenceId);
 }
 
 export async function addVoice(payload: CreateVoicePayload): Promise<VoiceItem> {
+  await initializeStore();
+
   const name = payload.name.trim();
   const reference_id = payload.reference_id.trim();
   const language = payload.language.trim();
@@ -164,8 +220,7 @@ export async function addVoice(payload: CreateVoicePayload): Promise<VoiceItem> 
     throw new StoreValidationError('A descrição deve ter no máximo 400 caracteres.');
   }
 
-  const voices = await listVoices();
-  if (voices.some((v) => v.reference_id.toLowerCase() === reference_id.toLowerCase())) {
+  if (voicesCache.some((v) => v.reference_id.toLowerCase() === reference_id.toLowerCase())) {
     throw new StoreValidationError('Já existe uma voz cadastrada com este reference_id.');
   }
 
@@ -192,46 +247,71 @@ export async function addVoice(payload: CreateVoicePayload): Promise<VoiceItem> 
     createdAt: new Date().toISOString(),
   };
 
-  await writeJsonAtomic(VOICES_FILE, [...voices, newVoice]);
+  const nextVoices = [...voicesCache, newVoice];
+  rebuildVoicesIndex(nextVoices);
+
+  voicesPersistChain = voicesPersistChain
+    .catch(() => {})
+    .then(() => writeJsonAtomic(VOICES_FILE, voicesCache));
+  await voicesPersistChain;
+
   return newVoice;
 }
 
 export async function deleteVoice(id: string): Promise<boolean> {
   assertSafeId(id);
-  const voices = await listVoices();
-  const target = voices.find((v) => v.id === id);
+  await initializeStore();
+
+  const target = voicesCache.find((v) => v.id === id);
   if (!target) {
     return false;
   }
   if (target.isDefault) {
     throw new StoreValidationError('A voz padrão Sarah da documentação não pode ser removida.');
   }
-  const updated = voices.filter((v) => v.id !== id);
-  await writeJsonAtomic(VOICES_FILE, updated);
+  const updated = voicesCache.filter((v) => v.id !== id);
+  rebuildVoicesIndex(updated);
+
+  voicesPersistChain = voicesPersistChain
+    .catch(() => {})
+    .then(() => writeJsonAtomic(VOICES_FILE, voicesCache));
+  await voicesPersistChain;
+
   return true;
 }
 
 export async function listHistory(): Promise<HistoryEntry[]> {
   await initializeStore();
-  const items = await readJsonSafe<HistoryEntry[]>(HISTORY_FILE);
-  if (!Array.isArray(items)) return [];
-  return items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+  return [...historyCache];
 }
 
-export async function saveHistoryEntry(params: {
+export interface SaveHistoryParams {
   text: string;
   voiceId: string;
   voiceName: string;
   referenceId: string;
+  provider?: 'fish_audio' | 'freetts' | 'speechify';
+  model?: string;
+  format?: string;
   bitrate: number;
   speed: number;
+  pitch?: number;
   mode: 'standard' | 'stream';
   audioBuffer: Buffer;
-}): Promise<HistoryEntry> {
-  await ensureDirectories();
+  srtUrl?: string | null;
+}
+
+/**
+ * Registra o item no histórico em memória de forma síncrona (0ms de espera em disco)
+ * e agenda a persistência do arquivo de áudio e do history.json em segundo plano de forma serializada.
+ * Retorna imediatamente o `entry` (com ID válido) e a `persistPromise` para controle opcional.
+ */
+export function enqueueHistorySave(params: SaveHistoryParams): {
+  entry: HistoryEntry;
+  persistPromise: Promise<void>;
+} {
   const id = `aud_${crypto.randomBytes(10).toString('hex')}`;
   const audioPath = resolveConfinedAudioPath(id);
-  await fs.writeFile(audioPath, params.audioBuffer);
 
   const entry: HistoryEntry = {
     id,
@@ -239,33 +319,90 @@ export async function saveHistoryEntry(params: {
     voiceId: params.voiceId,
     voiceName: params.voiceName,
     referenceId: params.referenceId,
-    model: 's3-pro-free',
-    format: 'mp3',
+    provider: params.provider ?? 'fish_audio',
+    model: params.model ?? 's3-pro-free',
+    format: params.format ?? 'mp3',
     bitrate: params.bitrate,
     speed: params.speed,
+    pitch: params.pitch,
     sizeBytes: params.audioBuffer.byteLength,
     mode: params.mode,
     createdAt: new Date().toISOString(),
     audioUrl: `/api/history/${id}/audio`,
+    srtUrl: params.srtUrl ?? null,
   };
 
-  const current = await listHistory();
-  // Mantém os 100 registros mais recentes preservando os áudios antigos no disco apenas enquanto listados
-  const updated = [entry, ...current];
-  await writeJsonAtomic(HISTORY_FILE, updated);
+  // Atualiza cache em memória imediatamente para consistência instantânea em GET /api/history
+  const trimmedOverflow = historyCache.length >= MAX_HISTORY_ENTRIES
+    ? historyCache.slice(MAX_HISTORY_ENTRIES - 1)
+    : [];
+  historyCache = [entry, ...historyCache.slice(0, MAX_HISTORY_ENTRIES - 1)];
+
+  const snapshot = [...historyCache];
+
+  const writeAudioPromise = (async () => {
+    await ensureDirectories();
+    await fs.writeFile(audioPath, params.audioBuffer);
+  })().finally(() => {
+    pendingAudioWrites.delete(id);
+  });
+
+  pendingAudioWrites.set(id, writeAudioPromise);
+
+  const persistPromise = writeAudioPromise
+    .then(() => {
+      historyPersistChain = historyPersistChain
+        .catch(() => {})
+        .then(async () => {
+          await writeJsonAtomic(HISTORY_FILE, snapshot);
+          // Remove arquivos MP3 excedentes quando o histórico passa do limite de 100 itens
+          for (const removed of trimmedOverflow) {
+            try {
+              await fs.unlink(resolveConfinedAudioPath(removed.id));
+            } catch {
+              // arquivo já removido
+            }
+          }
+        });
+      return historyPersistChain;
+    })
+    .catch(() => {
+      // Não derruba o processo em caso de erro de disco efêmero
+    });
+
+  return { entry, persistPromise };
+}
+
+export async function saveHistoryEntry(params: SaveHistoryParams): Promise<HistoryEntry> {
+  await initializeStore();
+  const { entry, persistPromise } = enqueueHistorySave(params);
+  await persistPromise;
   return entry;
 }
 
-export async function getHistoryAudio(id: string): Promise<{ entry: HistoryEntry; filePath: string } | null> {
+export async function getHistoryAudio(
+  id: string
+): Promise<{ entry: HistoryEntry; filePath: string; sizeBytes: number } | null> {
   const safeId = assertSafeId(id);
-  const items = await listHistory();
-  const entry = items.find((item) => item.id === safeId);
+  await initializeStore();
+
+  const entry = historyCache.find((item) => item.id === safeId);
   if (!entry) return null;
+
+  // Se o MP3 ainda estiver terminando de ser gravado em segundo plano, aguarda sem condição de corrida
+  const inFlightWrite = pendingAudioWrites.get(safeId);
+  if (inFlightWrite) {
+    try {
+      await inFlightWrite;
+    } catch {
+      return null;
+    }
+  }
 
   const filePath = resolveConfinedAudioPath(safeId);
   try {
-    await fs.access(filePath);
-    return { entry, filePath };
+    const stat = await fs.stat(filePath);
+    return { entry, filePath, sizeBytes: stat.size };
   } catch {
     return null;
   }
@@ -273,12 +410,18 @@ export async function getHistoryAudio(id: string): Promise<{ entry: HistoryEntry
 
 export async function deleteHistoryEntry(id: string): Promise<boolean> {
   const safeId = assertSafeId(id);
-  const items = await listHistory();
-  const exists = items.some((item) => item.id === safeId);
+  await initializeStore();
+
+  const exists = historyCache.some((item) => item.id === safeId);
   if (!exists) return false;
 
-  const updated = items.filter((item) => item.id !== safeId);
-  await writeJsonAtomic(HISTORY_FILE, updated);
+  historyCache = historyCache.filter((item) => item.id !== safeId);
+  const snapshot = [...historyCache];
+
+  historyPersistChain = historyPersistChain
+    .catch(() => {})
+    .then(() => writeJsonAtomic(HISTORY_FILE, snapshot));
+  await historyPersistChain;
 
   const filePath = resolveConfinedAudioPath(safeId);
   try {

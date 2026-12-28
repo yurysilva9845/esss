@@ -1,13 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Download,
+  FileText,
   Pause,
   Play,
   RotateCcw,
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { formatBytes, triggerMp3Download } from '../services/api';
+import { formatBytes, triggerFileDownload, triggerMp3Download } from '../services/api';
 import type { ActiveAudioTrack } from '../types/voxai';
 
 interface AudioPlayerBarProps {
@@ -34,9 +35,11 @@ export function AudioPlayerBar({ track, autoPlaySignal }: AudioPlayerBarProps) {
   const [playbackRate, setPlaybackRate] = useState(1);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
 
+  const trackUrl = track?.url ?? null;
+
   useEffect(() => {
     const audio = audioRef.current;
-    if (!audio || !track) {
+    if (!audio || !trackUrl) {
       setIsPlaying(false);
       setCurrentTime(0);
       setDuration(0);
@@ -46,7 +49,7 @@ export function AudioPlayerBar({ track, autoPlaySignal }: AudioPlayerBarProps) {
     setPlaybackError(null);
     setCurrentTime(0);
     setDuration(0);
-    audio.src = track.url;
+    audio.src = trackUrl;
     audio.playbackRate = playbackRate;
     audio.volume = muted ? 0 : volume;
     audio.load();
@@ -60,7 +63,7 @@ export function AudioPlayerBar({ track, autoPlaySignal }: AudioPlayerBarProps) {
           setIsPlaying(false);
         });
     }
-  }, [track, autoPlaySignal]);
+  }, [trackUrl, autoPlaySignal]);
 
   useEffect(() => {
     if (audioRef.current) {
@@ -109,17 +112,53 @@ export function AudioPlayerBar({ track, autoPlaySignal }: AudioPlayerBarProps) {
 
   const handleDownload = () => {
     if (!track) return;
-    const downloadUrl = track.isObjectUrl ? track.url : `${track.url}?download=1`;
+    if (track.isStreaming && !track.downloadUrl) return;
+    const downloadUrl =
+      track.downloadUrl ?? (track.isObjectUrl ? track.url : `${track.url}?download=1`);
     const slug = track.voiceName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
-    triggerMp3Download(downloadUrl, `voxai-${slug}-${track.model}.mp3`);
+    const ext =
+      track.format === 'wav'
+        ? 'wav'
+        : track.format === 'ogg'
+          ? 'ogg'
+          : track.format === 'aac'
+            ? 'aac'
+            : 'mp3';
+    triggerMp3Download(downloadUrl, `voxai-${slug}-${track.model}.${ext}`);
   };
+
+  const handleDownloadSrt = () => {
+    if (!track?.srtUrl) return;
+    const slug = track.voiceName.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    triggerFileDownload(track.srtUrl, `voxai-${slug}.srt`);
+  };
+
+  const downloadFormatLabel =
+    track?.format === 'wav'
+      ? 'WAV'
+      : track?.format === 'ogg'
+        ? 'OGG'
+        : track?.format === 'aac'
+          ? 'AAC'
+          : 'MP3';
+
+  const safeDuration = Number.isFinite(duration) && duration > 0 ? duration : 0;
 
   return (
     <footer className="border-t border-[#202634] bg-[#10131A] px-4 sm:px-6 py-3">
       <audio
         ref={audioRef}
         preload="metadata"
-        onLoadedMetadata={(e) => setDuration(e.currentTarget.duration || 0)}
+        onLoadedMetadata={(e) => {
+          const d = e.currentTarget.duration;
+          setDuration(Number.isFinite(d) ? d : 0);
+        }}
+        onDurationChange={(e) => {
+          const d = e.currentTarget.duration;
+          if (Number.isFinite(d) && d > 0) {
+            setDuration(d);
+          }
+        }}
         onTimeUpdate={(e) => setCurrentTime(e.currentTarget.currentTime || 0)}
         onEnded={() => setIsPlaying(false)}
         onPause={() => setIsPlaying(false)}
@@ -174,14 +213,15 @@ export function AudioPlayerBar({ track, autoPlaySignal }: AudioPlayerBarProps) {
               type="range"
               aria-label="Progresso da reprodução"
               min={0}
-              max={duration > 0 ? duration : 1}
+              max={safeDuration > 0 ? safeDuration : 1}
               step={0.05}
-              value={Math.min(currentTime, duration > 0 ? duration : 1)}
+              value={safeDuration > 0 ? Math.min(currentTime, safeDuration) : 0}
+              disabled={safeDuration === 0}
               onChange={(e) => handleSeek(Number(e.target.value))}
               className="w-full studio-slider"
             />
             <span className="font-mono text-xs tabular-nums text-[#7C88A0] shrink-0">
-              {formatTime(duration)}
+              {track.isStreaming && safeDuration === 0 ? 'Ao vivo' : formatTime(safeDuration)}
             </span>
           </div>
 
@@ -232,13 +272,30 @@ export function AudioPlayerBar({ track, autoPlaySignal }: AudioPlayerBarProps) {
               />
             </div>
 
+            {track.srtUrl && (
+              <button
+                type="button"
+                onClick={handleDownloadSrt}
+                title="Baixar legendas sincronizadas (SRT)"
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-[#171B26] border border-[#2B3347] text-xs font-medium text-[#CBD5E8] hover:border-[#4F7CFF] hover:text-white transition-colors whitespace-nowrap"
+              >
+                <FileText className="h-3.5 w-3.5" />
+                <span>SRT</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={handleDownload}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1A2030] border border-[#2B3347] text-xs font-medium text-[#F1F4F9] hover:border-[#4F7CFF] transition-colors whitespace-nowrap"
+              disabled={Boolean(track.isStreaming && !track.downloadUrl)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#1A2030] border border-[#2B3347] text-xs font-medium text-[#F1F4F9] hover:border-[#4F7CFF] transition-colors disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap"
             >
               <Download className="h-3.5 w-3.5" />
-              <span>Baixar MP3</span>
+              <span>
+                {track.isStreaming && !track.downloadUrl
+                  ? 'Finalizando...'
+                  : `Baixar ${downloadFormatLabel}`}
+              </span>
             </button>
           </div>
         </div>

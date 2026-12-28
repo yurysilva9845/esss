@@ -30,6 +30,7 @@ import type {
 interface VoiceLibraryProps {
   selectedVoice: VoiceItem;
   customVoices: VoiceItem[];
+  initialCatalogTab?: 'fish' | 'freetts' | 'speechify' | 'custom';
   onSelectForStudio: (voice: VoiceItem, navigateToStudio?: boolean) => void;
   onTestVoiceWithSynth: (voice: VoiceItem) => void;
   testingVoiceId: string | null;
@@ -144,6 +145,7 @@ function VoiceAvatar({ voice }: { voice: VoiceItem }) {
 export function VoiceLibrary({
   selectedVoice,
   customVoices,
+  initialCatalogTab,
   onSelectForStudio,
   onTestVoiceWithSynth,
   testingVoiceId,
@@ -152,8 +154,16 @@ export function VoiceLibrary({
   isFormOpen,
   onToggleForm,
 }: VoiceLibraryProps) {
-  const [catalogMode, setCatalogMode] = useState<'fish' | 'custom'>('fish');
+  const [catalogMode, setCatalogMode] = useState<'fish' | 'freetts' | 'speechify' | 'custom'>(
+    initialCatalogTab ?? 'fish'
+  );
   const [filtersOpen, setFiltersOpen] = useState(true);
+
+  useEffect(() => {
+    if (initialCatalogTab) {
+      setCatalogMode(initialCatalogTab);
+    }
+  }, [initialCatalogTab]);
 
   // Filtros de busca remota
   const [searchInput, setSearchInput] = useState('');
@@ -164,7 +174,9 @@ export function VoiceLibrary({
   const [gender, setGender] = useState('');
   const [age, setAge] = useState('');
   const [style, setStyle] = useState('');
+  const [speechifyModelFilter, setSpeechifyModelFilter] = useState('');
   const [hasSampleOnly, setHasSampleOnly] = useState(false);
+  const [freeOnly, setFreeOnly] = useState(true);
   const [tagsInput, setTagsInput] = useState('');
   const [debouncedTags, setDebouncedTags] = useState('');
   const [sortBy, setSortBy] = useState<VoiceSortOption>('task_count');
@@ -175,6 +187,10 @@ export function VoiceLibrary({
   const [languages, setLanguages] = useState<LanguageOption[]>(DEFAULT_LANGUAGES);
   const [pagination, setPagination] = useState<VoicesPagination | null>(null);
   const [complementaryNotes, setComplementaryNotes] = useState<string[]>([]);
+  const [freeTtsStats, setFreeTtsStats] = useState<{
+    freeCount?: number;
+    totalCatalog?: number;
+  } | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -220,8 +236,13 @@ export function VoiceLibrary({
     };
   }, []);
 
+  const isFreeTtsCatalog = catalogMode === 'freetts';
+  const isSpeechifyCatalog = catalogMode === 'speechify';
+  const isFishCatalog = catalogMode === 'fish';
+
   const loadPage = useCallback(
     async (pageNumber: number, append: boolean) => {
+      if (catalogMode === 'custom') return;
       if (abortRef.current) {
         abortRef.current.abort();
       }
@@ -238,15 +259,22 @@ export function VoiceLibrary({
       try {
         const res = await searchVoices(
           {
+            provider: isFreeTtsCatalog
+              ? 'freetts'
+              : isSpeechifyCatalog
+                ? 'speechify'
+                : 'fish_audio',
             search: debouncedSearch || undefined,
             language: language || undefined,
+            model: isSpeechifyCatalog && speechifyModelFilter ? speechifyModelFilter : undefined,
             gender: gender || undefined,
-            age: age || undefined,
+            age: isFishCatalog ? age || undefined : undefined,
             style: style || undefined,
             tags: debouncedTags || undefined,
-            author: debouncedAuthor || undefined,
-            has_sample: hasSampleOnly || undefined,
-            sort_by: sortBy,
+            author: isFishCatalog ? debouncedAuthor || undefined : undefined,
+            has_sample: isFishCatalog ? hasSampleOnly || undefined : undefined,
+            free_only: isFreeTtsCatalog ? freeOnly : undefined,
+            sort_by: isFishCatalog ? sortBy : undefined,
             page: pageNumber,
             page_size: pageSize,
           },
@@ -258,6 +286,17 @@ export function VoiceLibrary({
         }
         setPagination(res.pagination);
         setComplementaryNotes(res.meta?.complementary_notes ?? []);
+        if (isFreeTtsCatalog) {
+          const metaRecord = res.meta as Record<string, unknown> | undefined;
+          setFreeTtsStats({
+            freeCount:
+              typeof metaRecord?.free_count === 'number' ? metaRecord.free_count : undefined,
+            totalCatalog:
+              typeof metaRecord?.total_catalog === 'number'
+                ? metaRecord.total_catalog
+                : undefined,
+          });
+        }
 
         if (append) {
           setVoices((prev) => {
@@ -273,7 +312,11 @@ export function VoiceLibrary({
         const message =
           err instanceof VoxApiError
             ? err.message
-            : 'Não foi possível consultar a biblioteca da Fish Audio.';
+            : isFreeTtsCatalog
+              ? 'Não foi possível consultar o catálogo da FreeTTS API.'
+              : isSpeechifyCatalog
+                ? 'Não foi possível consultar o catálogo da Speechify API.'
+                : 'Não foi possível consultar a biblioteca da Fish Audio.';
         setCatalogError(message);
         if (!append) {
           setVoices([]);
@@ -287,21 +330,27 @@ export function VoiceLibrary({
       }
     },
     [
+      catalogMode,
+      isFishCatalog,
+      isFreeTtsCatalog,
+      isSpeechifyCatalog,
       debouncedSearch,
       language,
+      speechifyModelFilter,
       gender,
       age,
       style,
       debouncedTags,
       debouncedAuthor,
       hasSampleOnly,
+      freeOnly,
       sortBy,
       pageSize,
     ]
   );
 
   useEffect(() => {
-    if (catalogMode === 'fish') {
+    if (catalogMode === 'fish' || catalogMode === 'freetts' || catalogMode === 'speechify') {
       void loadPage(1, false);
     }
     return () => {
@@ -371,7 +420,9 @@ export function VoiceLibrary({
     setGender('');
     setAge('');
     setStyle('');
+    setSpeechifyModelFilter('');
     setHasSampleOnly(false);
+    setFreeOnly(true);
     setTagsInput('');
     setSortBy('task_count');
     setPageSize(20);
@@ -394,12 +445,19 @@ export function VoiceLibrary({
       onClear: () => setGender(''),
     });
   }
-  if (age) {
+  if (isFishCatalog && age) {
     const aLabel = AGE_OPTIONS.find((a) => a.value === age)?.label ?? age;
     activeFilterItems.push({
       key: 'age',
       label: `Faixa etária: ${aLabel}`,
       onClear: () => setAge(''),
+    });
+  }
+  if (isSpeechifyCatalog && speechifyModelFilter) {
+    activeFilterItems.push({
+      key: 'model',
+      label: `Modelo: ${speechifyModelFilter}`,
+      onClear: () => setSpeechifyModelFilter(''),
     });
   }
   if (style) {
@@ -417,23 +475,32 @@ export function VoiceLibrary({
       onClear: () => setTagsInput(''),
     });
   }
-  if (authorInput.trim()) {
+  if (isFishCatalog && authorInput.trim()) {
     activeFilterItems.push({
       key: 'author',
       label: `Autor: ${authorInput.trim()}`,
       onClear: () => setAuthorInput(''),
     });
   }
-  if (hasSampleOnly) {
+  if (isFishCatalog && hasSampleOnly) {
     activeFilterItems.push({
       key: 'has_sample',
       label: 'Com amostra de áudio',
       onClear: () => setHasSampleOnly(false),
     });
   }
+  if (isFreeTtsCatalog && !freeOnly) {
+    activeFilterItems.push({
+      key: 'include_pro',
+      label: 'Incluindo vozes PRO',
+      onClear: () => setFreeOnly(true),
+    });
+  }
 
   const hasActiveFilters = Boolean(
-    searchInput.trim() || activeFilterItems.length > 0 || sortBy !== 'task_count'
+    searchInput.trim() ||
+      activeFilterItems.length > 0 ||
+      (isFishCatalog && sortBy !== 'task_count')
   );
 
   const handleCopy = async (voice: VoiceItem) => {
@@ -628,12 +695,12 @@ export function VoiceLibrary({
         </section>
       )}
 
-      {/* Alternador Biblioteca Fish Audio vs Vozes Salvas Localmente */}
+      {/* Alternador Biblioteca Fish Audio vs FreeTTS API vs Vozes Salvas Localmente */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div
           role="tablist"
           aria-label="Origem das vozes"
-          className="inline-flex items-center p-1 rounded-lg bg-[#12151D] border border-[#222836]"
+          className="inline-flex flex-wrap items-center p-1 rounded-lg bg-[#12151D] border border-[#222836]"
         >
           <button
             type="button"
@@ -647,6 +714,32 @@ export function VoiceLibrary({
             }`}
           >
             Biblioteca Fish Audio
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={catalogMode === 'freetts'}
+            onClick={() => setCatalogMode('freetts')}
+            className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+              catalogMode === 'freetts'
+                ? 'bg-[#22293A] text-white'
+                : 'text-[#8B97AE] hover:text-white'
+            }`}
+          >
+            FreeTTS API (2.250+)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={catalogMode === 'speechify'}
+            onClick={() => setCatalogMode('speechify')}
+            className={`px-3.5 py-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+              catalogMode === 'speechify'
+                ? 'bg-[#22293A] text-white'
+                : 'text-[#8B97AE] hover:text-white'
+            }`}
+          >
+            Speechify (Simba)
           </button>
           <button
             type="button"
@@ -681,7 +774,7 @@ export function VoiceLibrary({
         </div>
       </div>
 
-      {catalogMode === 'fish' ? (
+      {catalogMode === 'fish' || catalogMode === 'freetts' || catalogMode === 'speechify' ? (
         <>
           {/* Painel completo de pesquisa e filtros */}
           <section className="bg-[#12151D] border border-[#222836] rounded-xl p-5 space-y-5">
@@ -693,7 +786,13 @@ export function VoiceLibrary({
                   type="text"
                   value={searchInput}
                   onChange={(e) => setSearchInput(e.target.value)}
-                  placeholder="Pesquisar por nome, descrição, estilo ou palavra-chave..."
+                  placeholder={
+                    isFreeTtsCatalog
+                      ? 'Pesquisar voz neural por nome, código (ex: pt-BR-FranciscaNeural) ou estilo...'
+                      : isSpeechifyCatalog
+                        ? 'Pesquisar voz Speechify por nome, voice_id (ex: fabio-agent, harper_32) ou idioma...'
+                        : 'Pesquisar por nome, descrição, estilo ou palavra-chave...'
+                  }
                   className="w-full rounded-lg bg-[#171B26] border border-[#283042] pl-10 pr-9 py-2.5 text-sm text-[#F4F6FA] placeholder:text-[#636F87] focus:outline-none focus:border-[#4F7CFF]"
                 />
                 {searchInput && (
@@ -726,18 +825,20 @@ export function VoiceLibrary({
                   </span>
                 </button>
 
-                <select
-                  aria-label="Ordenar vozes"
-                  value={sortBy}
-                  onChange={(e) => setSortBy(e.target.value as VoiceSortOption)}
-                  className="rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2.5 text-xs font-medium text-[#F1F4F9] focus:outline-none focus:border-[#4F7CFF]"
-                >
-                  {SORT_OPTIONS.map((opt) => (
-                    <option key={opt.value} value={opt.value}>
-                      Ordenar: {opt.label}
-                    </option>
-                  ))}
-                </select>
+                {isFishCatalog && (
+                  <select
+                    aria-label="Ordenar vozes"
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value as VoiceSortOption)}
+                    className="rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2.5 text-xs font-medium text-[#F1F4F9] focus:outline-none focus:border-[#4F7CFF]"
+                  >
+                    {SORT_OPTIONS.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        Ordenar: {opt.label}
+                      </option>
+                    ))}
+                  </select>
+                )}
 
                 {hasActiveFilters && (
                   <button
@@ -825,30 +926,67 @@ export function VoiceLibrary({
                     </div>
                   </div>
 
-                  {/* Filtro 3: Faixa etária */}
-                  <div className="space-y-1.5">
-                    <span className="block text-xs font-medium text-[#A4B0C6]">Faixa etária</span>
-                    <div
-                      role="group"
-                      aria-label="Filtrar por faixa etária"
-                      className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#171B26] border border-[#283042]"
-                    >
-                      {AGE_OPTIONS.map((opt) => (
-                        <button
-                          key={opt.value || 'all-age'}
-                          type="button"
-                          onClick={() => setAge(opt.value)}
-                          className={`py-1.5 px-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
-                            age === opt.value
-                              ? 'bg-[#252D40] text-white'
-                              : 'text-[#8B97AE] hover:text-white'
-                          }`}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
+                  {/* Filtro 3: Faixa etária (Fish), Plano (FreeTTS) ou Modelo Simba (Speechify) */}
+                  {isFishCatalog ? (
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-[#A4B0C6]">Faixa etária</span>
+                      <div
+                        role="group"
+                        aria-label="Filtrar por faixa etária"
+                        className="grid grid-cols-4 gap-1 p-1 rounded-lg bg-[#171B26] border border-[#283042]"
+                      >
+                        {AGE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.value || 'all-age'}
+                            type="button"
+                            onClick={() => setAge(opt.value)}
+                            className={`py-1.5 px-1.5 rounded-md text-xs font-medium transition-colors whitespace-nowrap ${
+                              age === opt.value
+                                ? 'bg-[#252D40] text-white'
+                                : 'text-[#8B97AE] hover:text-white'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  </div>
+                  ) : isSpeechifyCatalog ? (
+                    <div className="space-y-1.5">
+                      <label htmlFor="filter-speechify-model" className="block text-xs font-medium text-[#A4B0C6]">
+                        Modelo Simba
+                      </label>
+                      <select
+                        id="filter-speechify-model"
+                        value={speechifyModelFilter}
+                        onChange={(e) => setSpeechifyModelFilter(e.target.value)}
+                        className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs text-[#F1F4F9] focus:outline-none focus:border-[#4F7CFF]"
+                      >
+                        <option value="">Todos os modelos Simba</option>
+                        <option value="simba-3.5">Simba 3.5 (48 idiomas)</option>
+                        <option value="simba-3.2">Simba 3.2 (Inglês)</option>
+                        <option value="simba-3.0">Simba 3.0 (6 idiomas)</option>
+                      </select>
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      <span className="block text-xs font-medium text-[#A4B0C6]">
+                        Acesso FreeTTS
+                      </span>
+                      <label className="flex items-center justify-between gap-3 rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 cursor-pointer select-none">
+                        <span className="text-xs font-medium text-[#DCE3F0] truncate">
+                          Somente gratuitas
+                          {freeTtsStats?.freeCount ? ` (${freeTtsStats.freeCount})` : ''}
+                        </span>
+                        <input
+                          type="checkbox"
+                          checked={freeOnly}
+                          onChange={(e) => setFreeOnly(e.target.checked)}
+                          className="h-4 w-4 accent-[#4F7CFF] rounded cursor-pointer shrink-0"
+                        />
+                      </label>
+                    </div>
+                  )}
 
                   {/* Filtro 4: Estilo vocal */}
                   <div className="space-y-1.5">
@@ -870,7 +1008,7 @@ export function VoiceLibrary({
                   </div>
                 </div>
 
-                {/* Segunda linha de filtros: Tags, Autor, Por página e Somente com amostra */}
+                {/* Segunda linha de filtros: Tags, Autor (Fish Audio), Por página e Somente com amostra (Fish Audio) */}
                 <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-end">
                   <div className="space-y-1.5">
                     <label htmlFor="filter-tags" className="block text-xs font-medium text-[#A4B0C6]">
@@ -881,24 +1019,26 @@ export function VoiceLibrary({
                       type="text"
                       value={tagsInput}
                       onChange={(e) => setTagsInput(e.target.value)}
-                      placeholder="Ex.: calm, deep, soft"
+                      placeholder="Ex.: calm, friendly, news"
                       className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs text-[#F4F6FA] placeholder:text-[#636F87] focus:outline-none focus:border-[#4F7CFF]"
                     />
                   </div>
 
-                  <div className="space-y-1.5">
-                    <label htmlFor="filter-author" className="block text-xs font-medium text-[#A4B0C6]">
-                      Autor / Criador
-                    </label>
-                    <input
-                      id="filter-author"
-                      type="text"
-                      value={authorInput}
-                      onChange={(e) => setAuthorInput(e.target.value)}
-                      placeholder="Nome do criador..."
-                      className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs text-[#F4F6FA] placeholder:text-[#636F87] focus:outline-none focus:border-[#4F7CFF]"
-                    />
-                  </div>
+                  {isFishCatalog && (
+                    <div className="space-y-1.5">
+                      <label htmlFor="filter-author" className="block text-xs font-medium text-[#A4B0C6]">
+                        Autor / Criador
+                      </label>
+                      <input
+                        id="filter-author"
+                        type="text"
+                        value={authorInput}
+                        onChange={(e) => setAuthorInput(e.target.value)}
+                        placeholder="Nome do criador..."
+                        className="w-full rounded-lg bg-[#171B26] border border-[#283042] px-3 py-2 text-xs text-[#F4F6FA] placeholder:text-[#636F87] focus:outline-none focus:border-[#4F7CFF]"
+                      />
+                    </div>
+                  )}
 
                   <div className="space-y-1.5">
                     <label htmlFor="voices-page-size" className="block text-xs font-medium text-[#A4B0C6]">
@@ -918,17 +1058,19 @@ export function VoiceLibrary({
                     </select>
                   </div>
 
-                  <label className="flex items-center justify-between gap-3 rounded-lg bg-[#171B26] border border-[#283042] px-3.5 py-2 cursor-pointer select-none">
-                    <span className="text-xs font-medium text-[#DCE3F0]">
-                      Somente com amostra de áudio
-                    </span>
-                    <input
-                      type="checkbox"
-                      checked={hasSampleOnly}
-                      onChange={(e) => setHasSampleOnly(e.target.checked)}
-                      className="h-4 w-4 accent-[#4F7CFF] rounded cursor-pointer"
-                    />
-                  </label>
+                  {isFishCatalog && (
+                    <label className="flex items-center justify-between gap-3 rounded-lg bg-[#171B26] border border-[#283042] px-3.5 py-2 cursor-pointer select-none">
+                      <span className="text-xs font-medium text-[#DCE3F0]">
+                        Somente com amostra de áudio
+                      </span>
+                      <input
+                        type="checkbox"
+                        checked={hasSampleOnly}
+                        onChange={(e) => setHasSampleOnly(e.target.checked)}
+                        className="h-4 w-4 accent-[#4F7CFF] rounded cursor-pointer"
+                      />
+                    </label>
+                  )}
                 </div>
 
                 {/* Atalhos rápidos de características vocais */}
@@ -992,13 +1134,20 @@ export function VoiceLibrary({
               {loading ? (
                 <span className="inline-flex items-center gap-2 font-sans text-[#A4B0C6]">
                   <Loader2 className="h-3.5 w-3.5 animate-spin text-[#4F7CFF]" />
-                  Consultando biblioteca Fish Audio...
+                  {isFreeTtsCatalog
+                    ? 'Consultando catálogo FreeTTS API...'
+                    : isSpeechifyCatalog
+                      ? 'Consultando vozes Speechify API...'
+                      : 'Consultando biblioteca Fish Audio...'}
                 </span>
               ) : (
                 <span>
                   Exibindo {voices.length} vozes
                   {pagination?.total !== null && pagination?.total !== undefined
-                    ? ` · ${pagination.total.toLocaleString('pt-BR')}${pagination.total_is_exact ? '' : '+'} encontradas na consulta`
+                    ? ` · ${pagination.total.toLocaleString('pt-BR')}${pagination.total_is_exact ? '' : '+'} encontradas`
+                    : ''}
+                  {isFreeTtsCatalog && freeTtsStats?.totalCatalog
+                    ? ` (catálogo total: ${freeTtsStats.totalCatalog.toLocaleString('pt-BR')})`
                     : ''}
                   {pagination ? ` · Página ${pagination.page}` : ''}
                 </span>
@@ -1141,17 +1290,53 @@ export function VoiceLibrary({
                         )}
 
                         <div className="pt-2.5 border-t border-[#1D2331] flex flex-wrap items-center justify-between gap-2 text-xs text-[#8B97AE] font-mono tabular-nums">
-                          <div className="flex items-center gap-3">
-                            <span className="inline-flex items-center gap-1" title="Curtidas">
-                              <Heart className="h-3.5 w-3.5 text-[#7C88A0]" />
-                              {formatCompactNumber(voice.like_count)}
-                            </span>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1" title="Usos na Fish Audio">
-                              <Volume2 className="h-3.5 w-3.5 text-[#7C88A0]" />
-                              {formatCompactNumber(voice.task_count)} usos
-                            </span>
-                          </div>
+                          {voice.provider === 'freetts' ? (
+                            <div className="flex items-center gap-2.5 font-sans">
+                              <span
+                                className={
+                                  voice.requiresPro
+                                    ? 'text-[#F59E0B] font-medium'
+                                    : 'text-[#34D399] font-medium'
+                                }
+                              >
+                                {voice.requiresPro ? 'Plano PRO' : 'Plano Gratuito'}
+                              </span>
+                              {voice.locale && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono text-[#94A0B8]">{voice.locale}</span>
+                                </>
+                              )}
+                            </div>
+                          ) : voice.provider === 'speechify' ? (
+                            <div className="flex items-center gap-2.5 font-sans">
+                              <span className="text-[#8EB0FF] font-medium">
+                                {voice.voiceType === 'personal'
+                                  ? 'Clone Pessoal'
+                                  : voice.staff_pick_rank
+                                    ? `Staff Pick #${voice.staff_pick_rank}`
+                                    : 'Simba'}
+                              </span>
+                              {voice.locale && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono text-[#94A0B8]">{voice.locale}</span>
+                                </>
+                              )}
+                            </div>
+                          ) : (
+                            <div className="flex items-center gap-3">
+                              <span className="inline-flex items-center gap-1" title="Curtidas">
+                                <Heart className="h-3.5 w-3.5 text-[#7C88A0]" />
+                                {formatCompactNumber(voice.like_count)}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1" title="Usos na Fish Audio">
+                                <Volume2 className="h-3.5 w-3.5 text-[#7C88A0]" />
+                                {formatCompactNumber(voice.task_count)} usos
+                              </span>
+                            </div>
+                          )}
 
                           <button
                             type="button"
@@ -1159,7 +1344,11 @@ export function VoiceLibrary({
                             title={`Copiar ID: ${voice.voice_id}`}
                             className="inline-flex items-center gap-1 text-[11px] text-[#7C88A0] hover:text-white transition-colors"
                           >
-                            <span>{voice.voice_id.slice(0, 10)}…</span>
+                            <span>
+                              {voice.provider === 'freetts' || voice.provider === 'speechify'
+                                ? voice.voice_id
+                                : `${voice.voice_id.slice(0, 10)}…`}
+                            </span>
                             {copiedId === voice.voice_id ? (
                               <Check className="h-3 w-3 text-[#22C55E]" />
                             ) : (
